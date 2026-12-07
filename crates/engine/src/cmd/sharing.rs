@@ -47,7 +47,7 @@ const MAX_LINKS: usize = 20_000;
 /// Most links a link chart draws from one feature.
 const MAX_FEATURE_LINKS: usize = 200;
 /// Most shared items and data stores kept.
-const MAX_ITEMS: usize = 1000;
+pub(crate) const MAX_ITEMS: usize = 1000;
 /// Largest file an upload copies.
 const MAX_UPLOAD: u64 = 256 << 20;
 
@@ -67,6 +67,61 @@ pub struct SharedItem {
     /// so the Manage commands don't write to them until they're shared again.
     #[serde(skip)]
     pub this_session: bool,
+    /// Where a share went on a server, for an item published to one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote: Option<RemoteItem>,
+}
+
+/// A shared item's dataset on a server. It never holds a key or a token.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RemoteItem {
+    /// The server's address, without credentials.
+    pub server: String,
+    /// The saved connection last used. A hint only: connection ids belong to one computer.
+    pub connection: String,
+    /// `rustgis-<uuid4>`, made once.
+    pub dataset_key: String,
+    /// Set once the server's job has made the dataset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dataset_id: Option<String>,
+    /// The project file it was last published from (empty until its first publish).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub project: String,
+    /// The map, and the layer's id in it, that Analyze recorded the item for: a layer given the
+    /// item's name later has another id, so its publish doesn't go to this dataset unasked.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub map: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_id: Option<u32>,
+}
+
+/// Makes room in `shared` for one more item: at [`MAX_ITEMS`] the oldest item that isn't on a
+/// server goes. An item on a server holds the key its next publish updates by, so when every item
+/// is one, the new share is refused instead.
+pub(crate) fn make_room(shared: &mut Vec<SharedItem>) -> Result<(), String> {
+    if shared.len() < MAX_ITEMS {
+        return Ok(());
+    }
+    let oldest = shared.iter().position(|i| i.remote.is_none()).ok_or_else(|| {
+        format!(
+            "the project already lists {MAX_ITEMS} shared items, all of them published to a server; the key of each is what its next publish updates by, so none is removed for this one"
+        )
+    })?;
+    shared.remove(oldest);
+    Ok(())
+}
+
+/// Keeps shared items within [`MAX_ITEMS`] (a project opening, or Undo bringing back items made
+/// room for since), taking out the oldest items that aren't on a server. Items on a server all
+/// stay, even past the limit: each holds the key its next publish updates by, and
+/// [`make_room`] refuses new shares until one is removed.
+pub(crate) fn keep_within_limit(shared: &mut Vec<SharedItem>) {
+    let mut over = shared.len().saturating_sub(MAX_ITEMS);
+    shared.retain(|i| {
+        let goes = over > 0 && i.remote.is_none();
+        over -= usize::from(goes);
+        !goes
+    });
 }
 
 /// A folder shares are written to when no path is given.
@@ -92,11 +147,11 @@ fn usable(store: &DataStore) -> Result<(), String> {
     }
 }
 
-fn now() -> f64 {
+pub(crate) fn now() -> f64 {
     web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0)
 }
 
-fn safe(name: &str) -> String {
+pub(crate) fn safe(name: &str) -> String {
     let s: String = name.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' }).take(100).collect();
     if s.is_empty() { "shared".into() } else { s }
 }
@@ -465,6 +520,10 @@ fn share(s: &mut Session, p: &Value, kind: &str) -> CmdResult {
     if let Some(other) = s.project.shared.iter().find(|i| i.path == path && i.kind != kind) {
         return Err(format!("{path} already holds the shared {} '{}'; choose another name or path", other.kind, other.name));
     }
+    // Refused before the file is written when there is no room to record it.
+    if !s.project.shared.iter().any(|i| i.path == path) {
+        make_room(&mut s.project.shared)?;
+    }
     rustgis_data::io::write_atomic(Path::new(&path), &bytes).map_err(|e| format!("{path}: {e}"))?;
     s.retain_written_notices(written);
     let t = now();
@@ -476,9 +535,6 @@ fn share(s: &mut Session, p: &Value, kind: &str) -> CmdResult {
         }
         None => {
             let id = shared.iter().map(|i| i.id).max().unwrap_or(0).saturating_add(1);
-            if shared.len() >= MAX_ITEMS {
-                shared.remove(0);
-            }
             shared.push(SharedItem {
                 id,
                 kind: kind.to_string(),
@@ -489,6 +545,7 @@ fn share(s: &mut Session, p: &Value, kind: &str) -> CmdResult {
                 updated: t,
                 bytes: bytes.len(),
                 this_session: true,
+                remote: None,
             });
             id
         }
@@ -617,6 +674,7 @@ fn upload(s: &mut Session, p: &Value) -> CmdResult {
     if dest.exists() {
         return Err(format!("{store} already has a file named {file}"));
     }
+    make_room(&mut s.project.shared)?;
     // create_new is the real guard (the check above only gives a clearer message): the file is
     // created new, never through an existing file or link. A copy that fails part way is removed,
     // so a retry can write it.
@@ -637,9 +695,6 @@ fn upload(s: &mut Session, p: &Value) -> CmdResult {
     let t = now();
     let id = s.project.shared.iter().map(|i| i.id).max().unwrap_or(0).saturating_add(1);
     let path = dest.display().to_string();
-    if s.project.shared.len() >= MAX_ITEMS {
-        s.project.shared.remove(0);
-    }
     s.project.shared.push(SharedItem {
         id,
         kind: "file".into(),
@@ -650,6 +705,7 @@ fn upload(s: &mut Session, p: &Value) -> CmdResult {
         updated: t,
         bytes: bytes as usize,
         this_session: true,
+        remote: None,
     });
     Ok(json!({"item": id, "path": path, "bytes": bytes}))
 }

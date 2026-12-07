@@ -1110,6 +1110,7 @@ fn what_a_download_cant_stand_in_for_is_refused() {
             updated: 0.0,
             bytes: 1,
             this_session: false,
+            remote: None,
         });
     }
     let (layers, layouts, shared) = (s.map().layers.len(), s.project.layouts.len(), s.project.shared.clone());

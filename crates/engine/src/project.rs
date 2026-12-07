@@ -211,6 +211,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layout-element-anchor",
     POINT_DISPLACEMENT,
     DISPLACEMENT_CENTRE_OUTLINE,
+    SHARED_ITEM_REMOTE,
 ];
 /// An offline area keeping the versions that lost a sync or a Bring Back
 /// (`OfflineArea::conflicts`, #2468): an older reader would save it again without them.
@@ -241,6 +242,9 @@ pub(crate) const POINT_DISPLACEMENT: &str = "point-displacement";
 /// A displacement's centre outline other than dark grey, or none (`Displacement::centre_outline`,
 /// #882 piece 8c): an older reader would draw it dark grey and save it so.
 pub(crate) const DISPLACEMENT_CENTRE_OUTLINE: &str = "displacement-centre-outline";
+/// A shared item published to a server (`SharedItem::remote`, #3262): an older reader would save
+/// the project again without its dataset key, and the next publish would make a second dataset.
+pub(crate) const SHARED_ITEM_REMOTE: &str = "shared-item-remote";
 /// A layer or table keeping the explicit encoding used to read its dBASE text.
 pub(crate) const DBF_ENCODING: &str = "dbf-encoding";
 /// A source using an explicit CRS for LAS/LAZ coordinates.
@@ -1743,7 +1747,6 @@ impl Project {
             ("presentation(s)", self.presentations.len()),
             ("notebook(s)", self.notebooks.len()),
             ("deep-learning model(s)", self.dl_models.len()),
-            ("shared item(s)", self.shared.len()),
             ("data store(s)", self.data_stores.len()),
             ("color ramp(s)", self.ramps.len()),
         ] {
@@ -1760,7 +1763,10 @@ impl Project {
             }
             valid
         });
-        self.shared.truncate(MAX_ITEMS);
+        // Counted as removed, not as past the limit: items on a server all stay.
+        let shared = self.shared.len();
+        crate::cmd::sharing::keep_within_limit(&mut self.shared);
+        done.over_limit.add_kind(shared - self.shared.len(), "shared item(s)");
         self.data_stores.truncate(MAX_ITEMS);
         for r in &mut self.reports {
             let repairs = r.clamp();

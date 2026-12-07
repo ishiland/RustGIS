@@ -72,6 +72,9 @@ impl Project {
         if self.saved_open_layout().is_some() {
             required.push(super::PROJECT_OPEN_LAYOUT);
         }
+        if self.shared.iter().any(|item| item.remote.is_some()) {
+            required.push(super::SHARED_ITEM_REMOTE);
+        }
         for name in style_capabilities(&self.styles) {
             if !required.contains(&name) {
                 required.push(name);

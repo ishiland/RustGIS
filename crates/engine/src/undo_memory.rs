@@ -250,6 +250,14 @@ fn shallow_buffer_bytes(project: &Project) -> usize {
         for text in [&item.kind, &item.name, &item.source, &item.path] {
             add(block(text.capacity()));
         }
+        if let Some(remote) = &item.remote {
+            for text in [&remote.server, &remote.connection, &remote.dataset_key, &remote.project, &remote.map]
+                .into_iter()
+                .chain(&remote.dataset_id)
+            {
+                add(block(text.capacity()));
+            }
+        }
     }
     for store in &project.data_stores {
         add(block(store.name.capacity()));
@@ -1094,6 +1102,7 @@ mod tests {
                         updated: 0.0,
                         bytes: 0,
                         this_session: false,
+                        remote: None,
                     });
                     (4, 0)
                 }
