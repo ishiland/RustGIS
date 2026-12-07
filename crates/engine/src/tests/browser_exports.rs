@@ -218,6 +218,8 @@ const REFUSED: &[(&str, &str, &str)] = &[
     ("map.exportOrbit", "spin.gif", "the web app can't export an orbit; open the project in the desktop app"),
     ("map.exportBlock", "block.glb", "the web app can't export a block; open the project in the desktop app"),
     ("source.publish", "unused", "publish from the desktop app"),
+    ("share.analyzeGeoLens", "unused", "publishing to GeoLens runs in the desktop app"),
+    ("share.publishGeoLens", "unused", "publishing to GeoLens runs in the desktop app"),
 ];
 
 /// What the browser can't write is refused before anything is made, saying how to export instead.

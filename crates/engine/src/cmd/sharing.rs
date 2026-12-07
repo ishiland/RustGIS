@@ -95,26 +95,34 @@ pub struct RemoteItem {
     pub layer_id: Option<u32>,
 }
 
-/// Makes room in `shared` for one more item: at [`MAX_ITEMS`] the oldest item that isn't on a
-/// server goes. An item on a server holds the key its next publish updates by, so when every item
-/// is one, the new share is refused instead.
-pub(crate) fn make_room(shared: &mut Vec<SharedItem>) -> Result<(), String> {
+/// Makes room in the project's shared items for one more: at [`MAX_ITEMS`] the oldest item that
+/// isn't on a server goes, and that is said. An item on a server holds the key its next publish
+/// updates by, so when every item is one, the new share is refused instead.
+pub(crate) fn make_room(s: &mut Session) -> Result<(), String> {
+    let shared = &mut s.project.shared;
     if shared.len() < MAX_ITEMS {
         return Ok(());
     }
     let oldest = shared.iter().position(|i| i.remote.is_none()).ok_or_else(|| {
         format!(
-            "the project already lists {MAX_ITEMS} shared items, all of them published to a server; the key of each is what its next publish updates by, so none is removed for this one"
+            "the project already lists {MAX_ITEMS} shared items, all of them published to a server; the key of each is what its next publish updates by, so none is removed for this one: take one out with share.removeItem"
         )
     })?;
-    shared.remove(oldest);
+    let gone = shared.remove(oldest);
+    s.notify(
+        format!(
+            "The project lists at most {MAX_ITEMS} shared items, so the oldest file share, {} ({}), was taken off the list to make room; its file stays",
+            gone.name, gone.path
+        ),
+        false,
+    );
     Ok(())
 }
 
 /// Keeps shared items within [`MAX_ITEMS`] (a project opening, or Undo bringing back items made
 /// room for since), taking out the oldest items that aren't on a server. Items on a server all
 /// stay, even past the limit: each holds the key its next publish updates by, and
-/// [`make_room`] refuses new shares until one is removed.
+/// [`make_room`] refuses new shares until `share.removeItem` takes some out.
 pub(crate) fn keep_within_limit(shared: &mut Vec<SharedItem>) {
     let mut over = shared.len().saturating_sub(MAX_ITEMS);
     shared.retain(|i| {
@@ -225,6 +233,11 @@ pub fn commands() -> Vec<C> {
         }).inputs(update_layer_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
             .when(need_items)
             .params(r#"{"item"?: id|name (default: the last web layer), "layer"?: name|id of the layer replacing it (default: the one it was made from)}"#),
+        C::new("share.removeItem", "Remove Shared Item", "Publish › Manage", remove_item)
+            .roles(&[])
+            .effects(crate::policy::Effects::NONE)
+            .when(need_items)
+            .params(r#"{"item": id} → takes the item out of the project's list. Its file, or its dataset on a server, stays; a layer published to GeoLens again makes a new dataset"#),
         C::new("share.dataStore", "Data Stores", "Publish › Manage", data_store).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).params(r#"{"name"?, "path"?: folder, "remove"?: name (no parameters: list them)}"#),
         C::new("share.upload", "Upload File", "Publish › Manage", upload).inputs(upload_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).params(r#"{"path": file, "store"?: name (default: the first data store)}"#),
         C::new("share.saveWebScene", "Save Web Scene", "Publish › Manage", |s, p| update_item(s, p, "webScene", ps(p, "map"))).inputs(update_web_scene_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).when(need_items).params(MANAGE),
@@ -522,7 +535,7 @@ fn share(s: &mut Session, p: &Value, kind: &str) -> CmdResult {
     }
     // Refused before the file is written when there is no room to record it.
     if !s.project.shared.iter().any(|i| i.path == path) {
-        make_room(&mut s.project.shared)?;
+        make_room(s)?;
     }
     rustgis_data::io::write_atomic(Path::new(&path), &bytes).map_err(|e| format!("{path}: {e}"))?;
     s.retain_written_notices(written);
@@ -601,6 +614,18 @@ fn refuse_update(s: &Session, kind: &str) -> Result<(), String> {
     Err(format!("the web app can't update a shared file in place; run share.{kind} with a path, which downloads it again"))
 }
 
+/// `share.removeItem`: takes a shared item out of the project's list, leaving what it made.
+fn remove_item(s: &mut Session, p: &Value) -> CmdResult {
+    let v = p.get("item").ok_or("item: name the shared item's id")?;
+    let n = v.as_u64().or_else(|| v.as_str().and_then(|t| t.trim().parse().ok())).ok_or("item must be a shared item's id")?;
+    let at = s.project.shared.iter().position(|i| u64::from(i.id) == n).ok_or_else(|| format!("no shared item {n}"))?;
+    let item = s.project.shared.remove(at);
+    if let Some(r) = &item.remote {
+        s.project.removed_shared_keys.push(r.dataset_key.clone());
+    }
+    Ok(json!({"removed": item.id, "name": item.name, "kind": item.kind, "server": item.remote.as_ref().map(|r| r.server.clone())}))
+}
+
 /// `share.dataStore`: registers or removes a folder shares are written to, or lists them.
 /// Registering is refused where files are downloaded.
 fn data_store(s: &mut Session, p: &Value) -> CmdResult {
@@ -674,7 +699,7 @@ fn upload(s: &mut Session, p: &Value) -> CmdResult {
     if dest.exists() {
         return Err(format!("{store} already has a file named {file}"));
     }
-    make_room(&mut s.project.shared)?;
+    make_room(s)?;
     // create_new is the real guard (the check above only gives a clearer message): the file is
     // created new, never through an existing file or link. A copy that fails part way is removed,
     // so a retry can write it.

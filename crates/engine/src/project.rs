@@ -532,6 +532,11 @@ pub struct Project {
     /// the project so that Undo and a rolled-back command restore it with the layers.
     #[serde(skip)]
     pub(crate) first_layer: FirstLayerSeen,
+    /// The dataset keys of shared items `share.removeItem` took out: never saved, and kept with
+    /// the project so that Undo past the removal brings the item back and Redo takes it again,
+    /// though Undo otherwise keeps items on a server as they are.
+    #[serde(skip)]
+    pub(crate) removed_shared_keys: Vec<String>,
     /// Read-time adjustments (labels, diagrams, layouts), consumed by the session and never saved.
     #[serde(skip)]
     pub(crate) read_notices: Vec<(ReadPart, ReadNotice)>,
@@ -1450,6 +1455,7 @@ impl Project {
     pub fn new(name: impl Into<String>) -> Self {
         Project {
             first_layer: FirstLayerSeen::default(),
+            removed_shared_keys: Vec::new(),
             read_notices: Vec::new(),
             styles_unread: 0,
             halos_unread: Vec::new(),
@@ -3235,6 +3241,7 @@ impl Durable for Project {
     fn prepare(&self, p: &mut Prepare<'_>) {
         let Self {
             first_layer: _,
+            removed_shared_keys: _,
             read_notices: _,
             styles_unread: _,
             halos_unread: _,

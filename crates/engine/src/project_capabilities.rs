@@ -2998,6 +2998,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
 fn project_needs_wkt(project: &Project) -> bool {
     let Project {
         first_layer: _,
+        removed_shared_keys: _,
         read_notices: _,
         styles_unread: _,
         halos_unread: _,

@@ -4781,12 +4781,26 @@ impl Session {
         changed
     }
 
+    /// The highest shared item id the project or a step of its Undo and Redo holds.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn highest_shared_id(&self) -> u32 {
+        self.undo.iter().chain(&self.redo).flat_map(|step| &step.0.shared).chain(&self.project.shared).map(|i| i.id).max().unwrap_or(0)
+    }
+
     /// After undo, redo or a failed command's rollback swaps the project: the shared items
     /// published to a server stay as they are in `before`, as restoring the project doesn't change
-    /// the server, and each holds the key its next publish updates by. Returns whether the
-    /// restored project took a different list, which then needs saving.
+    /// the server, and each holds the key its next publish updates by. One `share.removeItem`
+    /// took out comes back when the restored project is from before the removal, and goes when
+    /// it is from after. Returns whether the restored project took a different list, which then
+    /// needs saving.
     fn keep_shared_remote(&mut self, before: &Project) -> bool {
-        let live: Vec<_> = before.shared.iter().filter(|i| i.remote.is_some()).cloned().collect();
+        let removed =
+            |p: &Project, i: &cmd::sharing::SharedItem| i.remote.as_ref().is_some_and(|r| p.removed_shared_keys.contains(&r.dataset_key));
+        let mut live: Vec<_> = before.shared.iter().filter(|i| i.remote.is_some() && !removed(&self.project, i)).cloned().collect();
+        let back: Vec<_> =
+            self.project.shared.iter().filter(|i| removed(before, i) && !live.iter().any(|l| l.id == i.id)).cloned().collect();
+        live.extend(back);
+        live.sort_by_key(|i| i.id);
         if self.project.shared.iter().filter(|i| i.remote.is_some()).eq(live.iter()) {
             return false;
         }
