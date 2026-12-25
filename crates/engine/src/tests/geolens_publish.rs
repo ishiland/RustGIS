@@ -3356,6 +3356,43 @@ fn a_failed_command_that_published_a_map_doesnt_give_its_layers_id_again() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn a_published_map_that_was_removed_and_comes_back_doesnt_give_its_layers_id_again() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    for fails in [true, false] {
+        let server = GeoLens::new();
+        let d = dir(&format!("map-removed-id-{fails}"));
+        let (mut s, c) = map_session(&server, &d);
+        s.run("map.new", &json!({"name": "Other"})).unwrap();
+        s.run("map.activate", &json!({"name": "Map"})).unwrap();
+        analyze_map(&mut s, &c);
+        let mut x_id = 0;
+        let ran = s.guarded("Task", true, |s| {
+            add_layer(s, &d, "x", POINTS);
+            x_id = s.map().layer_by_name("x").unwrap().id;
+            analyze_map(s, &c);
+            publish_map(s, &c, json!({}))?;
+            s.run("map.remove", &json!({"name": "Map"}))?;
+            if fails { Err("a later step failed".into()) } else { Ok(Value::Null) }
+        });
+        assert_eq!(ran.is_err(), fails, "{ran:?}");
+        if !fails {
+            s.run("edit.undo", &Value::Null).unwrap();
+        }
+        s.run("map.activate", &json!({"name": "Map"})).unwrap();
+        assert!(s.map().layer_by_name("x").is_none());
+        let x_key = map_remote(&s).datasets.iter().find(|d| d.layer == "x").unwrap().key.clone();
+        // Another file of the same name and kind of features.
+        std::fs::create_dir_all(d.0.join("other")).unwrap();
+        add_layer(&mut s, &d, "other/x", POINTS);
+        assert_ne!(s.map().layer_by_name("x").unwrap().id, x_id, "the id is x's on the server");
+        analyze_map(&mut s, &c);
+        let keys: Vec<_> = map_remote(&s).datasets.iter().filter(|d| d.layer == "x").map(|d| d.key.clone()).collect();
+        assert!(keys.len() == 2 && keys.iter().filter(|k| **k == x_key).count() == 1, "{keys:?}");
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn a_layer_read_from_the_same_server_is_shown_from_there_and_not_uploaded() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let server = GeoLens::new();
