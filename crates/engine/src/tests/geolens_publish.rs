@@ -4385,6 +4385,43 @@ fn a_dataset_made_again_by_a_map_publish_leaves_nothing_of_the_one_that_is_gone(
     assert_eq!(held(&s), before);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_item_published_and_then_removed_comes_back_as_published() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    for fails in [true, false] {
+        let server = GeoLens::new();
+        let d = dir(&format!("map-item-removed-{fails}"));
+        let (mut s, c) = map_session(&server, &d);
+        let mut published = Vec::new();
+        let ran = s.guarded("Task", true, |s| {
+            publish_map(s, &c, json!({}))?;
+            published = map_items(s);
+            s.run("share.removeItem", &json!({"item": published[0].id}))?;
+            if fails { Err("a later step failed".into()) } else { Ok(Value::Null) }
+        });
+        assert_eq!(ran.is_err(), fails, "{ran:?}");
+        if !fails {
+            assert!(map_items(&s).is_empty());
+            s.run("edit.undo", &Value::Null).unwrap();
+        }
+        assert!(published[0].published());
+        assert_eq!(map_items(&s), published);
+        if fails {
+            continue;
+        }
+        // Published once more, then taken out by Redo and brought back.
+        delete_datasets(&server);
+        publish_map(&mut s, &c, json!({"description": "again"})).unwrap();
+        let again = map_items(&s);
+        assert_ne!(again[0].remote, published[0].remote);
+        s.run("edit.redo", &Value::Null).unwrap();
+        assert!(map_items(&s).is_empty());
+        s.run("edit.undo", &Value::Null).unwrap();
+        assert_eq!(map_items(&s), again);
+    }
+}
+
 /// The project's tables are on no map, so Analyze and the answer say they stay behind; the notes
 /// GeoLens keeps with the map don't name them.
 #[cfg(not(target_arch = "wasm32"))]

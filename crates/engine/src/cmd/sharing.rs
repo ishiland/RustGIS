@@ -79,6 +79,22 @@ impl SharedItem {
         self.remote.as_ref().is_none_or(|r| !r.project.is_empty() || r.dataset_id.is_some())
     }
 
+    /// Whether `other` is this item, in another state of the project.
+    pub(crate) fn is_same(&self, other: &SharedItem) -> bool {
+        let key = |i: &SharedItem| i.remote.as_ref().map(|r| r.dataset_key.clone());
+        self.id == other.id && key(self) == key(other)
+    }
+
+    /// Takes what the server has from `last`, a later state of this item, and keeps its name, map
+    /// and layer.
+    pub(crate) fn keep_published(&mut self, last: &SharedItem) {
+        let was = std::mem::replace(self, last.clone());
+        (self.name, self.source) = (was.name, was.source);
+        if let Some((r, was)) = self.remote.as_mut().zip(was.remote) {
+            (r.map, r.layer_id) = (was.map, was.layer_id);
+        }
+    }
+
     /// Binds a published map's item to the map named `map`; empty: to none, keeping its name.
     pub(crate) fn bind_map(&mut self, map: &str) {
         if let Some(r) = self.remote.as_mut() {
@@ -1440,8 +1456,8 @@ fn remove_item(s: &mut Session, p: &Value) -> CmdResult {
     let n = v.as_u64().or_else(|| v.as_str().and_then(|t| t.trim().parse().ok())).ok_or("item must be a shared item's id")?;
     let at = s.project.shared.iter().position(|i| u64::from(i.id) == n).ok_or_else(|| format!("no shared item {n}"))?;
     let item = s.project.shared.remove(at);
-    if let Some(r) = &item.remote {
-        s.project.removed_shared_keys.push(r.dataset_key.clone());
+    if item.remote.is_some() {
+        s.project.removed_shared.push(item.clone());
     }
     Ok(json!({"removed": item.id, "name": item.name, "kind": item.kind, "server": item.remote.as_ref().map(|r| r.server.clone())}))
 }

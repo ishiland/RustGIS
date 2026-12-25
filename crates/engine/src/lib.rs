@@ -5978,8 +5978,16 @@ impl Session {
     /// Items removed by `share.removeItem` return only when restoring a state before their removal.
     /// Returns whether the list needs saving.
     fn keep_shared_remote(&mut self, before: &Project) -> bool {
-        let removed =
-            |p: &Project, i: &cmd::sharing::SharedItem| i.remote.as_ref().is_some_and(|r| p.removed_shared_keys.contains(&r.dataset_key));
+        // One this state took out may have been published since: a later Undo brings that back.
+        for gone in &mut self.project.removed_shared {
+            if let Some(i) = before.shared.iter().find(|i| i.is_same(gone)) {
+                gone.clone_from(i);
+            }
+        }
+        let removed = |p: &Project, i: &cmd::sharing::SharedItem| {
+            let key = |i: &cmd::sharing::SharedItem| i.remote.as_ref().map(|r| r.dataset_key.clone());
+            i.remote.is_some() && p.removed_shared.iter().any(|gone| key(gone) == key(i))
+        };
         let mut live: Vec<_> = before.shared.iter().filter(|i| i.remote.is_some() && !removed(&self.project, i)).cloned().collect();
         // Copies share layer ids. A live binding survives only if it still names the same layer.
         for item in &mut live {
@@ -6014,8 +6022,13 @@ impl Session {
                 r.map.clone_from(&saved.map);
             }
         }
-        let back: Vec<_> =
+        let mut back: Vec<_> =
             self.project.shared.iter().filter(|i| removed(before, i) && !live.iter().any(|l| l.id == i.id)).cloned().collect();
+        for item in &mut back {
+            if let Some(last) = before.removed_shared.iter().rev().find(|gone| gone.is_same(item)) {
+                item.keep_published(last);
+            }
+        }
         live.extend(back);
         live.sort_by_key(|i| i.id);
         // The state left may no longer have the map, so the ids its item sent are kept from here.
