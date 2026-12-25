@@ -4193,6 +4193,38 @@ fn a_map_publish_says_a_refused_request_in_words() {
     }
 }
 
+/// A dataset deleted in GeoLens is made again at another address, whether the map or its layer on
+/// its own published it before.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_map_publish_says_which_datasets_were_gone_and_made_again() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("map-datasets-gone");
+    let (mut s, c) = session(&server, &d);
+    s.run("share.analyzeGeoLens", &json!({"connection": c, "layer": "pontos"})).unwrap();
+    s.run("project.save", &json!({"path": d.0.join("m.rgis")})).unwrap();
+    s.run("share.publishGeoLens", &json!({"connection": c, "layer": "pontos"})).unwrap();
+    analyze_map(&mut s, &c);
+    let mut gone = |s: &mut Session| -> Vec<String> {
+        let mark = s.notice_mark();
+        publish_map(s, &c, json!({})).unwrap();
+        s.notices_since(mark).iter().filter(|n| n.text.contains("is gone")).map(|n| n.text.clone()).collect()
+    };
+    let said = |s: &Session, id: &str| {
+        let server = &map_remote(s).server;
+        format!(
+            "{server}: the dataset pontos was published to before ({id}) is gone, so GeoLens made a new one, private unless this publish shares it"
+        )
+    };
+    server.state.lock().unwrap().datasets.clear();
+    assert_eq!(gone(&mut s), [said(&s, "dataset-1")], "published by its layer");
+    assert_eq!(gone(&mut s), Vec::<String>::new(), "still there");
+    let id = map_remote(&s).datasets[0].id.clone().unwrap();
+    server.state.lock().unwrap().datasets.clear();
+    assert_eq!(gone(&mut s), [said(&s, &id)], "published by the map");
+}
+
 /// The project's tables are on no map, so Analyze and the answer say they stay behind; the notes
 /// GeoLens keeps with the map don't name them.
 #[cfg(not(target_arch = "wasm32"))]

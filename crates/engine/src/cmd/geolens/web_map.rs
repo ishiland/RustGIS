@@ -1664,6 +1664,14 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
                     "pending" => stops.push(format!("{} is still importing", u.layer)),
                     _ => {}
                 }
+                if action == "create"
+                    && let Some(before) = remote.datasets.iter().find(|d| d.key == u.key).and_then(|d| d.id.as_ref())
+                {
+                    notes.push(format!(
+                        "{server}: the dataset {} was published to before ({before}) is gone, so GeoLens made a new one, private unless this publish shares it",
+                        u.layer
+                    ));
+                }
                 record.datasets.push((u.key.clone(), dataset.clone(), u.layer.clone()));
                 let link = dataset.as_deref().and_then(|d| page(&server, d, entry.pointer("/links/page").and_then(Value::as_str)));
                 rows.push(

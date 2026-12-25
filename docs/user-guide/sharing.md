@@ -452,6 +452,9 @@ without the layer's definition query, which Analyze lists as a loss.
 
 The project's tables have no geometry and aren't published: Analyze and Publish name them.
 
+A map or dataset deleted in GeoLens is made again by the next publish, at a new address, and Publish
+says so.
+
 `"description"` gives the GeoLens map a description. More than 2,000 characters is refused. Leave it
 out and the map keeps the one it has there.
 
