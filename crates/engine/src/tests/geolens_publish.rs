@@ -58,6 +58,8 @@ struct Behaviour {
     untold_job_warnings: usize,
     /// Take no FlatGeobuf, only GeoPackages.
     only_gpkg: bool,
+    /// Answer requests to this path with this status and this body.
+    instead: Option<(&'static str, u16, Value)>,
 }
 
 #[derive(Default)]
@@ -97,6 +99,7 @@ impl GeoLens {
             apply_errors: false,
             untold_job_warnings: 0,
             only_gpkg: false,
+            instead: None,
         }));
         let (st, be) = (state.clone(), behaviour.clone());
         std::thread::spawn(move || {
@@ -162,7 +165,10 @@ fn read(stream: &mut std::net::TcpStream) -> Option<Asked> {
 
 fn answer(asked: &Asked, st: &mut State, be: &Behaviour) -> (u16, String) {
     if asked.key.as_deref() != Some(KEY) {
-        return (401, json!({"detail": "Not authenticated"}).to_string());
+        return (401, json!({"type": "about:blank", "title": "Unauthorized", "status": 401, "detail": "Not authenticated"}).to_string());
+    }
+    if let Some((_, status, body)) = be.instead.as_ref().filter(|(path, ..)| *path == asked.path) {
+        return (*status, body.to_string());
     }
     let job = |n: usize| format!("00000000-0000-4000-8000-{n:012}");
     match (asked.method.as_str(), asked.path.as_str()) {
@@ -1791,4 +1797,46 @@ fn geolens_publish_sends_field_aliases_and_says_how_many_it_leaves_out() {
     let left = "wide: 2 field alias(es) aren't published, so GeoLens shows those fields' names: it takes 500 for a dataset";
     assert_eq!(publish(&mut s, "wide"), [left, left], "Analyze says it, then Publish");
     assert_eq!(server.applied()[0]["datasets"][0]["attributes"].as_array().unwrap().len(), 500);
+}
+
+/// A login GeoLens can't use is said with the way out, and another refusal by its reason; neither
+/// repeats the JSON of the answer.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn geolens_says_what_is_wrong_with_the_login_instead_of_the_servers_answer() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("logins");
+    let (mut s, c) = session(&server, &d);
+    s.run("share.analyzeGeoLens", &json!({"connection": c})).unwrap();
+    s.run("project.save", &json!({"path": d.0.join("logins.rgis")})).unwrap();
+    let refused = "(publish.login) GeoLens didn't accept the connection's API key: it may be missing, mistyped, expired or revoked. Edit the connection, enter a working key and save it (connection.login).";
+    let instead = |answer: Option<(&'static str, u16, Value)>| server.behaviour.lock().unwrap().instead = answer;
+    let problem = |status: u16, detail: Value| json!({"type": "about:blank", "title": "Refused", "status": status, "detail": detail});
+    let (caps, upload, apply) = ("/api/capabilities/", "/api/ingest/upload", "/api/ingest/manifest/apply");
+    // Answered as to someone without a login.
+    instead(Some((caps, 200, json!({"publish_contract": 2, "me": null}))));
+    assert_eq!(s.run("share.analyzeGeoLens", &json!({"connection": c})).unwrap_err(), refused);
+    for path in [caps, upload, apply] {
+        instead(Some((path, 401, problem(401, json!("Not authenticated")))));
+        assert_eq!(s.run("share.publishGeoLens", &json!({"connection": c})).unwrap_err(), refused, "{path}");
+        instead(Some((path, 403, problem(403, json!("Uploads are \"closed\"\ntoday")))));
+        let error = s.run("share.publishGeoLens", &json!({"connection": c})).unwrap_err();
+        assert_eq!(error, "GeoLens refused the request: Uploads are \"closed\" today (http status 403)", "{path}");
+    }
+    // Without a reason to quote, the answer stands.
+    instead(Some((caps, 422, problem(422, json!([{"msg": "too long"}])))));
+    assert!(s.run("share.analyzeGeoLens", &json!({"connection": c})).unwrap_err().starts_with("http status: 422"));
+    instead(None);
+
+    s.run("connection.login", &json!({"id": c, "apiKey": "another-key", "allowInsecure": true})).unwrap();
+    assert_eq!(s.run("share.analyzeGeoLens", &json!({"connection": c})).unwrap_err(), refused);
+    let bare = json!({"kind": "ogcapi", "name": "Town GIS", "address": server.api, "auth": "header", "keyName": "X-Api-Key"});
+    let bare = s.run("connection.new", &bare).unwrap()["id"].clone();
+    server.forget();
+    assert_eq!(
+        s.run("share.analyzeGeoLens", &json!({"connection": bare})).unwrap_err(),
+        "(publish.login) The connection Town GIS has no API key to send. Edit the connection, enter a GeoLens API key and save it (connection.login)."
+    );
+    assert!(server.asked().is_empty(), "nothing is asked without the key");
 }

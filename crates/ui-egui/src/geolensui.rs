@@ -9,7 +9,7 @@
 use egui::{RichText, Ui};
 use serde_json::{Value, json};
 
-use rustgis_engine::cmd::geolens::{MAX_DESCRIPTION, STOPPED_AT_WARNINGS, description, same_server, tags};
+use rustgis_engine::cmd::geolens::{LOGIN, MAX_DESCRIPTION, STOPPED_AT_WARNINGS, description, same_server, tags};
 
 use crate::theme::{Tokens, semibold};
 use crate::{RustGisApp, i18n};
@@ -185,6 +185,8 @@ enum Outcome {
         /// The command refused.
         command: &'static str,
         text: String,
+        /// The connection whose login GeoLens didn't take, by id.
+        login: Option<String>,
         save: bool,
         /// Whether the project had unsaved changes then: saving them answers `save`.
         unsaved: bool,
@@ -192,16 +194,6 @@ enum Outcome {
         /// The project the dataset was last published from, when updating it needs the user's yes.
         update: Option<String>,
     },
-}
-
-/// Opens the connection's login before the run, as the commands do when they run on the session.
-pub(crate) fn open_login(app: &mut RustGisApp, p: &Value) -> Result<(), String> {
-    let s = &mut app.session;
-    let Some(c) = p.get("connection").and_then(Value::as_str).and_then(|key| s.connections.find(key)).cloned() else { return Ok(()) };
-    if rustgis_engine::service_logins::is_service(&c) && !c.auth.is_empty() {
-        rustgis_engine::service_logins::request(s, Some(&c.id), &c.address)?;
-    }
-    Ok(())
 }
 
 fn api_address(address: &str) -> &str {
@@ -495,6 +487,7 @@ fn refused(command: &'static str, e: &str, unsaved: bool, key: &Key) -> Outcome 
     Outcome::Refused {
         command,
         text,
+        login: e.starts_with(LOGIN).then(|| key.selection.connection.clone()),
         save: e.starts_with("save the project first"),
         unsaved,
         key_taken: e.starts_with("Nothing was published. (publish.keytaken) "),
@@ -789,6 +782,12 @@ fn choosers(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     }
 }
 
+/// Opens connection `id`'s settings.
+fn edit_connection(app: &mut RustGisApp, id: &str) {
+    let opened = app.run_by_user("ui.connection", json!({"id": id}));
+    report_error(app, opened);
+}
+
 /// Publish as New also lets a layer with an ambiguous name get its own dataset key; when the name is
 /// that of one item whose layer or map is gone, Update Existing Dataset takes that item instead.
 fn actions(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, key: Option<&Key>) {
@@ -950,7 +949,7 @@ fn under_way(app: &RustGisApp, ui: &mut Ui, t: &Tokens, command: &str) {
 fn outcome(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, shown: &Key) {
     let long = too_long(app);
     let Some((_, out)) = &app.ui.geolens.outcome else { return };
-    let (mut accept, mut save, mut update) = (None, false, None);
+    let (mut accept, mut save, mut update, mut edit) = (None, false, None, None);
     match out {
         Outcome::Done { answer, rows } => {
             let status = answer.get("status").and_then(Value::as_str).unwrap_or("");
@@ -1036,7 +1035,7 @@ fn outcome(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, shown: &Key) {
                 ui.add(egui::Label::new(RichText::new(text).color(t.text)).wrap().selectable(true));
             });
         }
-        Outcome::Refused { command, text, save: offer_save, key_taken, update: from, .. } => {
+        Outcome::Refused { command, text, login, save: offer_save, key_taken, update: from, .. } => {
             card(ui, t, t.red, |ui| {
                 let title = if *command == ANALYZE { tl!("Not analyzed") } else { tl!("Not published") };
                 ui.label(RichText::new(title).font(semibold(13.0)));
@@ -1050,6 +1049,7 @@ fn outcome(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, shown: &Key) {
                         .wrap(),
                     );
                 }
+                edit = login.clone().filter(|_| ui.button(tl!("Edit Connection…")).clicked());
                 if *offer_save {
                     save = ui.button(tl!("Save Project")).clicked();
                 }
@@ -1064,6 +1064,9 @@ fn outcome(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, shown: &Key) {
     if save {
         let saved = app.run_by_user("ui.save", Value::Null);
         report_error(app, saved);
+    }
+    if let Some(id) = edit {
+        edit_connection(app, &id);
     }
     // The stopped publish again, as it was sent (an update stays one) with the codes accepted, for
     // this one publish only: the next publish's dry run is asked again.

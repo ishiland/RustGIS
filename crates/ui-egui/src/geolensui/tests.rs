@@ -1912,6 +1912,35 @@ fn assert_words(text: &str) {
     }
 }
 
+/// A connection without its API key, or with one the server refuses, is said in plain words, with
+/// a button to its settings; it is Analyze that failed, so nothing says "Not published".
+#[test]
+fn a_missing_or_refused_key_leads_to_the_connections_settings() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let mut h = harness();
+    let id = ready(&mut h, &server);
+    choose_connection(&mut h);
+    let mut refused = |h: &mut Harness<'static, RustGisApp>, said: &str| {
+        click(h, "Analyze");
+        assert!(h.query_by_label("Not analyzed").is_some() && h.query_by_label("Not published").is_none());
+        assert_eq!(shown(h), said);
+        assert!(h.query_by_label(said).is_some());
+        click(h, "Edit Connection…");
+        assert_eq!(h.state().dialogs.open, Some("editConnection"));
+        assert_eq!(h.state().ui.connection.id.as_deref(), Some(id.as_str()));
+        h.state_mut().dialogs.open = None;
+        h.run_steps(2);
+    };
+    h.state_mut().session.run("connection.login", &json!({"id": id, "apiKey": "wrong", "allowInsecure": true})).unwrap();
+    refused(
+        &mut h,
+        "GeoLens didn't accept the connection's API key: it may be missing, mistyped, expired or revoked. Edit the connection, enter a working key and save it.",
+    );
+    h.state_mut().session.run("connection.logout", &json!({"id": id})).unwrap();
+    refused(&mut h, "The connection Stand-in has no API key to send. Edit the connection, enter a GeoLens API key and save it.");
+}
+
 /// The engine's messages name commands and parameters for scripts; the pane says its own buttons.
 #[test]
 fn the_pane_names_its_buttons_and_no_command() {

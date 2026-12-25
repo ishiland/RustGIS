@@ -396,7 +396,8 @@ dataset is on the server. `--allow changed.date-type` accepts the change. When t
 FlatGeobuf, RustGIS sends a GeoPackage, which keeps a date a date, and there is no notice.
 
 Errors RustGIS finds itself carry a code of its own, such as `publish.scope` or `publish.size`;
-codes such as `A053` come from GeoLens.
+codes such as `A053` come from GeoLens. A command that finds no API key for the connection, or whose
+key GeoLens doesn't accept, starts its error with `(publish.login)`.
 
 Cancel stops a publish before the server is told to publish it, and asks the server to cancel the
 upload; pressed just as RustGIS sends the request to publish, it can come too late, and the publish

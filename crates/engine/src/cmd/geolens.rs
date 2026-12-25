@@ -26,6 +26,8 @@ pub(super) const PUBLISH_COMMAND: &str = "share.publishGeoLens";
 /// How the error of a publish stopped at the server's warnings begins. It asks the user to accept
 /// them, so the app says it as a warning, not as a failure.
 pub const STOPPED_AT_WARNINGS: &str = "Nothing was published: the server warns. ";
+/// How the error of a login GeoLens doesn't take begins: the connection's API key is the way out.
+pub const LOGIN: &str = "(publish.login) ";
 const DESKTOP: &str =
     "publishing to GeoLens runs in the desktop app, the command line and Python; the browser can't write the file it uploads";
 const ANALYZE: &str = r#"{"layer"?: name|id (default: the active layer), "connection": "a saved GeoLens connection's id or name: an OGC API connection to the server's /api address, its API key in the X-Api-Key header", "item"?: "a GeoLens shared item's id (default: the layer's one on that server; needed when two layers or two of its items share the name)", "asNew"?: "true: record a new item with a new dataset key, leaving the earlier one; while both exist, publishes name the item"} → what would be published: features, those the definition query leaves out, fields, format, crs, bytes against the server's limit. Reads the server's capabilities and exports the layer to a temporary file; nothing of the layer is sent. Records the layer's shared item and the dataset key its publishes send"#;
@@ -61,14 +63,27 @@ pub(super) fn unconfirmed(why: String) -> String {
 /// Opens the connection's login as a request to it would (reading one saved on this computer),
 /// then runs the export where it is called. The app opens it before starting the export.
 fn run(s: &mut Session, p: &Value, command: &str) -> CmdResult {
+    open_login(s, p)?;
+    super::exports::write_here(s, p, command)
+}
+
+/// Opens the login of the connection `p` names, saying how to give a key it hasn't got.
+pub fn open_login(s: &mut Session, p: &Value) -> Result<(), String> {
+    use crate::service_logins::{LOGGED_OUT, REQUIRED, is_service, request};
     if let Some(c) = ps(p, "connection").and_then(|key| s.connections.find(key)).cloned()
-        && crate::service_logins::is_service(&c)
+        && is_service(&c)
         && !c.auth.is_empty()
         && !s.downloads_files()
     {
-        crate::service_logins::request(s, Some(&c.id), &c.address)?;
+        request(s, Some(&c.id), &c.address).map_err(|e| match e.as_str() {
+            REQUIRED | LOGGED_OUT => format!(
+                "{LOGIN}The connection {} has no API key to send. Edit the connection, enter a GeoLens API key and save it (connection.login).",
+                c.name
+            ),
+            _ => e,
+        })?;
     }
-    super::exports::write_here(s, p, command)
+    Ok(())
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -398,7 +413,7 @@ mod desktop {
     /// Reads the server's capabilities: refused when it speaks another publish contract, or the
     /// login can't upload.
     fn capabilities(bound: &str) -> Result<Capabilities, String> {
-        let fetched = cache::download_blocking_with_origin(bound)?;
+        let fetched = cache::download_blocking_with_origin(bound).map_err(refused_request)?;
         let v: Value = serde_json::from_slice(&fetched.bytes)
             .map_err(|_| "the server's capabilities aren't JSON: is the connection's address a GeoLens server's /api?".to_string())?;
         match v.get("publish_contract").and_then(Value::as_u64) {
@@ -412,10 +427,7 @@ mod desktop {
                 return Err(format!("the server is too old to publish to, or isn't GeoLens: it doesn't speak publish contract {CONTRACT}"));
             }
         }
-        let me = v
-            .get("me")
-            .filter(|m| m.is_object())
-            .ok_or("the server didn't recognise the connection's login: check its API key (publish.login)")?;
+        let me = v.get("me").filter(|m| m.is_object()).ok_or_else(bad_key)?;
         if let Some(scope) = me.pointer("/key/scope").and_then(Value::as_str)
             && !matches!(scope, "publish" | "full")
         {
@@ -443,6 +455,34 @@ mod desktop {
         let draft_first = v.pointer("/flags/require_metadata_for_publish").and_then(Value::as_bool) == Some(true);
         let intent = if draft_first { order.first() } else { order.last() }.copied().unwrap_or("published").chars().take(60).collect();
         Ok(Capabilities { max_bytes: upload.get("max_file_size_bytes").and_then(Value::as_u64).filter(|n| *n > 0), ext, intent })
+    }
+
+    /// The server doesn't know the connection's login.
+    fn bad_key() -> String {
+        format!(
+            "{}GeoLens didn't accept the connection's API key: it may be missing, mistyped, expired or revoked. Edit the connection, enter a working key and save it (connection.login).",
+            super::LOGIN
+        )
+    }
+
+    /// The error `e` of a request as the user is told it: a refused login as [`bad_key`], another
+    /// refusal by the reason in the server's answer instead of the answer itself.
+    fn refused_request(e: String) -> String {
+        let Some(status) = cache::http_status(&e) else { return e };
+        if status == 401 {
+            return bad_key();
+        }
+        // The answer comes without its braces and brackets, so a list's first word looks like a text.
+        let reason = e.split_once("\"detail\":").and_then(|(_, rest)| {
+            let mut read = serde_json::Deserializer::from_str(rest).into_iter::<String>();
+            let reason = read.next()?.ok()?;
+            let after = rest.get(read.byte_offset()..)?.trim_start();
+            (after.is_empty() || after.starts_with(',')).then_some(reason)
+        });
+        match reason {
+            Some(reason) => format!("GeoLens refused the request: {} (http status {status})", one_line(&reason, 1000)),
+            None => e,
+        }
     }
 
     /// A folder of its own in the system's temporary folder, removed with what it holds when dropped.
@@ -1198,7 +1238,8 @@ mod desktop {
                 &logins::inherit(&plan.bound, &format!("{server}/ingest/upload")),
                 cache::Body::File { field: "file", name: &exported.name, path: &exported.path },
                 UPLOAD_WAIT,
-            )?;
+            )
+            .map_err(refused_request)?;
             drop(dir);
             let job = serde_json::from_slice::<Value>(&posted.bytes)
                 .ok()
@@ -1244,6 +1285,7 @@ mod desktop {
             let mut notes = exported.notes;
             notes.extend(untitled.map(|left| Note::plain(format!("{layer}: {left}"))));
             let dry = match cache::post_named_blocking(&apply_url, cache::Body::Json(&manifest(true)), WAIT)
+                .map_err(refused_request)
                 .and_then(|a| entry_for(&a.bytes, &remote.dataset_key, true))
             {
                 Ok(entry) => entry,
@@ -1302,7 +1344,7 @@ mod desktop {
                 },
                 Err(e) if matches!(cache::http_status(&e), Some(400 | 401 | 403 | 404 | 405 | 409 | 413 | 415 | 422 | 429)) => {
                     cancel();
-                    return Err(e);
+                    return Err(refused_request(e));
                 }
                 // A gateway error or a lost answer can follow a successful apply. The job may own the upload.
                 Err(e) => return Ok(unconfirmed(e)),

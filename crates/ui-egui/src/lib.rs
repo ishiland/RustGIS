@@ -5668,7 +5668,7 @@ impl RustGisApp {
             // opens it when it runs here.
             if let Some(command) = ["share.analyzeGeoLens", "share.publishGeoLens"].into_iter().find(|c| *c == id) {
                 return self.dispatch_background_start(command, params, |app, command, params| {
-                    geolensui::open_login(app, &params)?;
+                    rustgis_engine::cmd::geolens::open_login(&mut app.session, &params)?;
                     exportjob::start(app, command, params)
                 });
             }
