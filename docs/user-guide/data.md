@@ -1326,13 +1326,15 @@ Many OGC API servers show their landing page to anyone, so **Test** also asks fo
 collections that page links to, with the same login. A server that answers 401 or 403 there has
 refused the login, and the test says so. Any other failure is told beside the service's name, as is
 an answer that isn't such a list, for example a sign-in page. The login isn't sent to a list at
-another origin. The test reads at most 1 MiB of the list. The desktop app waits at most 60 seconds
-for each request and stops reading when you edit or close the form. In the browser there is no
-overall time limit, and editing or closing the form drops the answer without stopping the request.
+another origin. A list over 8 MiB is said to be too long to check. For the request of that list, the
+desktop app waits at most 60 seconds and stops reading when you edit or close the form; in the
+browser there is no overall time limit, and the answer is dropped without stopping the request. If
+the address you typed redirects and the page's links work only from where it leads, the test names
+that address: use it for the connection.
 
-For a new web-service connection, enter its Basic password or header/query API key to test it before
+Enter a web-service connection's Basic password, header/query API key or token to test it before
 saving. The test uses only the entered login, not a saved service login or an S3 session login
-at the same address.
+at the same address, and a saved connection keeps the login it had.
 For an `http://` address, tick the confirmation before sending the login unencrypted. After a test
 starts, RustGIS clears the password, key or token and the confirmation from the form, and leaves
 **Remember on this computer** as you set it. The empty box says so, and **Save** asks you to type the

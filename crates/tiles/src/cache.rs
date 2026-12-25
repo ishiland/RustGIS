@@ -5163,7 +5163,7 @@ mod native {
                     // makes the refusal status-only, as does a status the caller expects. After a
                     // login, even a cross-origin redirect or a revocation, the answer is kept only
                     // when it repeats nothing the request carried ([`refused`]).
-                    return Err(if detail && !prepared.signed && !status_only && !omit.contains(&status) {
+                    let refusal = if detail && !prepared.signed && !status_only && !omit.contains(&status) {
                         refused(&mut resp, &secrets)
                     } else {
                         Failure::without_answer(
@@ -5171,7 +5171,8 @@ mod native {
                             crate::failure::with_retry_after(format!("http status: {status}"), status, retry_after_header(&resp)),
                             Reason::Status(status),
                         )
-                    });
+                    };
+                    return Err(Failure { elsewhere: !same_origin, ..refusal });
                 }
                 if !resp.status().is_redirection() {
                     break resp;
@@ -7789,6 +7790,20 @@ Connection: close
         assert!(!request.contains("first-secret") && !request.contains("second-secret"));
         assert!(logins::deactivate(&first));
         assert!(logins::deactivate(&second));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_refusal_says_whether_a_redirect_led_to_another_origin() {
+        let _turn = crate::cache::turn();
+        const REFUSED: &str = "HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        let redirect = |to: &str| format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let other = serve(vec![REFUSED.into()]);
+        for (to, elsewhere) in [("/next".to_string(), false), (format!("{other}/next"), true)] {
+            let base = serve(vec![redirect(&to), REFUSED.into()]);
+            let failure = native::get_detailed_omitting(&native::agent(), &format!("{base}/start"), &[]).unwrap_err();
+            assert_eq!((failure.status(), failure.elsewhere), (Some(401), elsewhere), "{to}");
+        }
     }
 
     /// An API key in the query goes to the login's origin on every hop there, replacing a stale

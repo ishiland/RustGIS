@@ -57,7 +57,7 @@ pub struct State {
     pub test: Option<(Value, Slot<Result<TestAnswer, String>>, TestContext)>,
     /// A Test cleared the login typed here and nothing else has it ([`login_lost`]).
     pub cleared: bool,
-    /// A Test cleared the login typed here after logging this saved connection in with it.
+    /// A Test cleared the password typed here after making this saved connection's token from it.
     pub kept: bool,
     /// The form was opened to log in (Log In…): Save logs in even with no secret typed,
     /// using the connection's existing session login (or saved DB/S3 credentials).
@@ -88,7 +88,8 @@ pub struct State {
 }
 
 pub enum TestAnswer {
-    Document(Vec<u8>),
+    /// The first document and the address it was read from, after redirects.
+    Document(Vec<u8>, String),
     /// The document the first one links to ([`test_linked`]): whether it is the list asked for.
     Linked(Result<bool, Failure>),
     Tile(Sample, Outcome),
@@ -114,11 +115,14 @@ pub struct TestContext {
     connected: String,
     /// The linked document is at another origin, so it was asked without the login the first got.
     withheld: bool,
+    /// The address the first document was read from after a redirect, when what it links to is
+    /// found only from there.
+    moved: Option<String>,
     _login: Option<web::TemporaryProbe>,
 }
 
-/// The most of a linked document a Test reads: that the server gives it is the answer.
-const LINKED_BYTES: usize = 1 << 20;
+/// The most of a linked document a Test reads.
+const LINKED_BYTES: usize = 8 << 20;
 /// How long a Test waits for a linked document.
 const LINKED_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
@@ -967,7 +971,7 @@ pub fn start_test(app: &mut RustGisApp) {
     // remembered (remember is off); the Test runs once it lands. It belongs to a saved connection.
     if generating_form(&app.ui.connection) && !app.ui.connection.password.is_empty() {
         let Some(id) = app.ui.connection.id.clone() else {
-            clear_tested(&mut app.ui.connection, false);
+            clear_tested(&mut app.ui.connection);
             app.dialogs.error = Some(tl!("Save the connection before generating a token.").into());
             return;
         };
@@ -980,11 +984,11 @@ pub fn start_test(app: &mut RustGisApp) {
         app.dialogs.error = Some(translated(web::INSECURE));
         return;
     }
-    // A pasted ArcGIS token is tested through a temporary login too, saved connection or not: the
-    // saved one (and its session login) is neither used nor replaced, and the probe ends with the Test.
-    let typed_token =
-        service && app.ui.connection.auth == "arcgis" && !app.ui.connection.token_generate && !app.ui.connection.token.trim().is_empty();
-    let temporary = service && !matches!(app.ui.connection.auth.as_str(), "" | "none") && (app.ui.connection.id.is_none() || typed_token);
+    // A typed login is tested through a temporary login, saved connection or not: the saved one
+    // (and its session login) is neither used nor replaced, and the probe ends with the Test.
+    let temporary = service
+        && !matches!(app.ui.connection.auth.as_str(), "" | "none")
+        && (app.ui.connection.id.is_none() || typed_secrets(&app.ui.connection));
     if service
         && !temporary
         && let Some(id) = &app.ui.connection.id
@@ -992,7 +996,7 @@ pub fn start_test(app: &mut RustGisApp) {
         p["id"] = json!(id);
     }
     if temporary && app.ui.connection.auth == "query" && !logins::valid_query_name(app.ui.connection.key_name.trim()) {
-        clear_tested(&mut app.ui.connection, false);
+        clear_tested(&mut app.ui.connection);
         app.dialogs.error = Some(tl!("Enter a valid query parameter name before testing this connection.").into());
         return;
     }
@@ -1008,7 +1012,7 @@ pub fn start_test(app: &mut RustGisApp) {
             p["address"] = json!(address);
         }
     } else if let Err(e) = secrets(&app.ui.connection, &mut p) {
-        clear_tested(&mut app.ui.connection, false);
+        clear_tested(&mut app.ui.connection);
         app.dialogs.error = Some(e);
         return;
     }
@@ -1022,14 +1026,13 @@ pub fn start_test(app: &mut RustGisApp) {
     p["probe"] = json!(true);
     let result = app.run("connection.test", p);
     if service && !temporary {
-        // A saved connection's Test logs it in for the session, which Save keeps.
-        clear_tested(&mut app.ui.connection, result.is_ok());
+        clear_tested(&mut app.ui.connection);
     }
     let v = match result {
         Ok(v) => v,
         Err(e) => {
             if temporary {
-                clear_tested(&mut app.ui.connection, false);
+                clear_tested(&mut app.ui.connection);
             }
             app.dialogs.error = Some(translated(&e));
             return;
@@ -1037,7 +1040,7 @@ pub fn start_test(app: &mut RustGisApp) {
     };
     let Some(url) = v["fetch"].as_str() else {
         if temporary {
-            clear_tested(&mut app.ui.connection, false);
+            clear_tested(&mut app.ui.connection);
         }
         app.dialogs.error = Some(tl!("Nothing to test").into());
         return;
@@ -1051,7 +1054,7 @@ pub fn start_test(app: &mut RustGisApp) {
         let secret = match login_secret(&app.ui.connection) {
             Ok(secret) => secret,
             Err(e) => {
-                clear_tested(&mut app.ui.connection, false);
+                clear_tested(&mut app.ui.connection);
                 app.dialogs.error = Some(e);
                 return;
             }
@@ -1066,7 +1069,7 @@ pub fn start_test(app: &mut RustGisApp) {
             ..Default::default()
         };
         let result = web::temporary_probe(&connection, &secret, st.allow_insecure, url);
-        clear_tested(&mut app.ui.connection, false);
+        clear_tested(&mut app.ui.connection);
         match result {
             Ok((url, login)) => (url, Some(login)),
             Err(e) => {
@@ -1091,6 +1094,7 @@ pub fn start_test(app: &mut RustGisApp) {
         url: url.clone(),
         connected: String::new(),
         withheld: false,
+        moved: None,
         _login: login,
     };
     let slot: Slot<Result<TestAnswer, String>> = Slot::default();
@@ -1119,7 +1123,7 @@ pub fn start_test(app: &mut RustGisApp) {
                     if fetched.origin.reach() == Reach::Public {
                         cache::restrict_to_public(&asked);
                     }
-                    TestAnswer::Document(fetched.bytes)
+                    TestAnswer::Document(fetched.bytes, fetched.origin.url().to_string())
                 });
                 *land.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
             }),
@@ -1145,11 +1149,7 @@ fn test_linked(app: &mut RustGisApp, next: &str, connected: String, context: Tes
             &[],
             Box::new(move |r| {
                 if let Some(land) = land.upgrade() {
-                    let given = match r {
-                        Ok(bytes) => Ok(is_list(&bytes)),
-                        Err(e) if cache::past_limit(&e.message) => Ok(true),
-                        Err(e) => Err(e),
-                    };
+                    let given = r.map(|bytes| is_list(&bytes));
                     *land.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ok(TestAnswer::Linked(given)));
                 }
             }),
@@ -1159,11 +1159,20 @@ fn test_linked(app: &mut RustGisApp, next: &str, connected: String, context: Tes
     app.ui.connection.test = Some((Value::Null, slot, TestContext { url, connected, withheld, ..context }));
 }
 
-/// Whether a linked document is a list an OGC API links to (collections, tile sets or one tile
-/// set). A sign-in page or an error may come with status 200 too.
+/// Whether a linked document is a list an OGC API links to: collections, tile sets or one tile
+/// set, which links to its tiles as `item`. A sign-in page or an error may come with status 200 too.
 fn is_list(bytes: &[u8]) -> bool {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-    serde_json::from_slice::<Value>(bytes).is_ok_and(|v| ["collections", "tilesets", "tiles", "links"].iter().any(|k| v[k].is_array()))
+    let tiles = |v: &Value| v["links"].as_array().is_some_and(|links| links.iter().any(|l| l["rel"] == "item"));
+    serde_json::from_slice::<Value>(bytes).is_ok_and(|v| v["collections"].is_array() || v["tilesets"].is_array() || tiles(&v))
+}
+
+/// Where the document read `at` an address after redirects was, when its collections link leads
+/// elsewhere from there than `next`, as RustGIS resolves it from the address typed.
+fn moved(at: &str, bytes: &[u8], next: &str) -> Option<String> {
+    let bare = |url: &str| logins::inner(url).split(['?', '#']).next().unwrap_or_default().to_string();
+    let there = rustgis_engine::data::ogc::parse(at, bytes).ok()?.collections_url?;
+    (bare(&there) != bare(next)).then(|| rustgis_engine::sources::address_in_message(&bare(at)))
 }
 
 /// Why the linked document wasn't given: a refused login by name, anything else beside what the
@@ -1172,7 +1181,7 @@ fn linked_failure(context: &TestContext, failure: &Failure) -> String {
     let connected = context.connected.as_str();
     let sent = login_address::is_wrapper(&context.url);
     match failure.reason {
-        Reason::Status(status @ (401 | 403)) if context.withheld => i18n::fmt(
+        Reason::Status(status @ (401 | 403)) if context.withheld || sent && failure.elsewhere => i18n::fmt(
             "{connected}, but its list of layers is at another address, which doesn't get this login (HTTP {status}).",
             &[("connected", connected), ("status", &status.to_string())],
         ),
@@ -1180,9 +1189,12 @@ fn linked_failure(context: &TestContext, failure: &Failure) -> String {
         Reason::Status(403) if sent => {
             tl!("The server refused this login (HTTP 403). It may be wrong, or not allowed to read this service.").into()
         }
+        _ if cache::past_limit(&failure.message) => {
+            i18n::fmt("{connected}, but its list of layers is too long for this test to check.", &[("connected", connected)])
+        }
         _ => {
             let (what, next) = crate::failureui::plain(failure);
-            let status = failure.status().map(|s| format!(" (HTTP {s})")).unwrap_or_default();
+            let status = failure.status().map(|s| i18n::fmt(" (HTTP {status})", &[("status", &s.to_string())])).unwrap_or_default();
             i18n::fmt(
                 "{connected}, but its list of layers couldn't be read{status}. {what} {next}",
                 &[("connected", connected), ("status", &status), ("what", &what), ("next", &next)],
@@ -1389,14 +1401,17 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
     let Some((mut q, _, context)) = app.ui.connection.test.take() else { return };
     app.dialogs.info = None;
     match result {
-        Ok(TestAnswer::Document(bytes)) => {
+        Ok(TestAnswer::Document(bytes, at)) => {
             q["answer"] = json!(String::from_utf8_lossy(&bytes));
             let kind = q["kind"].as_str().unwrap_or("").to_owned();
             match app.run("connection.test", q) {
                 Ok(v) => {
                     let said = logins::scrub(&summary(&kind, &v["result"]));
                     match v["result"]["next"].as_str() {
-                        Some(next) => test_linked(app, next, said, context),
+                        Some(next) => {
+                            let moved = moved(&at, &bytes, next);
+                            test_linked(app, next, said, TestContext { moved, ..context });
+                        }
                         None => app.dialogs.info = Some(said),
                     }
                 }
@@ -1404,6 +1419,14 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
             }
         }
         Ok(TestAnswer::Linked(Ok(true))) => app.dialogs.info = Some(context.connected),
+        // Any answer from the wrong address says nothing of the service or the login.
+        Ok(TestAnswer::Linked(given)) if context.moved.is_some() && given.as_ref().map_or_else(|f| f.status().is_some(), |_| true) => {
+            let address = context.moved.as_deref().unwrap_or_default();
+            app.dialogs.error = Some(i18n::fmt(
+                "{connected}, but its list of layers isn't found from this address, which redirects to {address}. Use that address instead.",
+                &[("connected", &context.connected), ("address", address)],
+            ));
+        }
         Ok(TestAnswer::Linked(Ok(false))) => {
             app.dialogs.error = Some(i18n::fmt(
                 "{connected}, but the server answered with something other than its list of layers, such as a sign-in page.",
@@ -1528,19 +1551,18 @@ fn clear_typed(st: &mut State) {
     st.remember = false;
 }
 
-/// [`clear_typed`] for a Test, which keeps no typed login in the form and leaves Remember as it
-/// was set. `kept`: the saved connection is now logged in with it for the session.
-fn clear_tested(st: &mut State, kept: bool) {
+/// [`clear_typed`] for a Test, which keeps no typed login and leaves Remember as it was set.
+fn clear_tested(st: &mut State) {
     let remember = st.remember;
     if typed_secrets(st) {
-        (st.cleared, st.kept) = (!kept, kept);
+        (st.cleared, st.kept) = (true, false);
     }
     clear_typed(st);
     st.remember = remember;
 }
 
-/// Whether Save would lose a login a Test cleared from this form. One the Test logged the saved
-/// connection in with is lost if it was to be remembered, or if the login's definition has changed.
+/// Whether Save would lose a login a Test cleared from this form. A token the Test made for the
+/// saved connection is lost if it was to be remembered, or if the login's definition has changed.
 fn login_lost(app: &RustGisApp) -> bool {
     let st = &app.ui.connection;
     if matches!(st.auth.as_str(), "" | "none") || typed_secrets(st) {
@@ -1711,7 +1733,7 @@ fn start_generating(app: &mut RustGisApp, id: &str, remember: bool, then_test: b
     let st = &mut app.ui.connection;
     let params = json!({"id": id, "tokenEndpoint": st.token_endpoint.trim(), "password": st.password, "remember": remember});
     if then_test {
-        clear_tested(st, false);
+        clear_tested(st);
     } else {
         clear_secrets(st);
     }
@@ -3134,9 +3156,10 @@ mod tests {
             (Ok(r#"{"error":{"code":498,"message":"Invalid token"}}"#), own, Some("something other than its list of layers")),
             (Ok("\u{feff}{\"collections\":[]}"), own, None),
             (Ok(r#"{"tilesets":[]}"#), own, None),
-            // The list came, however long it is.
-            (Err("larger than 1048576 bytes"), own, None),
-            (Err("999999999 bytes is too large"), own, None),
+            (Ok(r#"{"error":"login required","links":[]}"#), own, Some("something other than its list of layers")),
+            (Ok(r#"{"links":[{"rel":"item","href":"/tiles/{tileMatrix}/{tileRow}/{tileCol}"}]}"#), own, None),
+            (Err("larger than 8388608 bytes"), own, Some("is too long for this test to check")),
+            (Err("999999999 bytes is too large"), own, Some("is too long for this test to check")),
             // A list at another origin is asked without the login, so its refusal isn't the login's.
             (
                 Err("HTTP 401"),
@@ -3160,6 +3183,24 @@ mod tests {
                     assert!(app.dialogs.info.as_deref().unwrap().contains("Town"));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn a_refusal_after_a_redirect_elsewhere_is_not_the_logins() {
+        let _turn = crate::fetching::turn();
+        landing_service(Ok(r#"{"collections":[]}"#), "/api/collections");
+        let mut app = RustGisApp::with_sample();
+        typed_form(&mut app, "ogcapi", "header", RIGHT);
+        start_test(&mut app);
+        poll(&mut app, &egui::Context::default());
+        let (_, _, context) = app.ui.connection.test.take().unwrap();
+        for (elsewhere, said) in
+            [(false, "refused this login (HTTP 401)"), (true, "another address, which doesn't get this login (HTTP 401)")]
+        {
+            let failure = Failure { elsewhere, ..Failure::new("", "HTTP 401") };
+            let shown = linked_failure(&context, &failure);
+            assert!(shown.contains(said), "{shown}");
         }
     }
 
@@ -3209,7 +3250,9 @@ mod tests {
                 if clean.contains("landing-test.example") || clean.contains("10.0.7.5") {
                     log.lock().unwrap().push(clean.clone());
                 }
-                let body = br#"{"title":"Town","links":[{"rel":"data","type":"application/json","href":"http://10.0.7.5/collections"}]}"#;
+                let landing =
+                    &br#"{"title":"Town","links":[{"rel":"data","type":"application/json","href":"http://10.0.7.5/collections"}]}"#[..];
+                let body = if clean.contains("10.0.7.5") { br#"{"collections":[]}"# } else { landing };
                 let origin = Origin::with_observed_reach(&clean, observed.narrow(ceiling)).unwrap();
                 done(Ok(cache::Fetched { validators: Default::default(), bytes: body.to_vec(), origin }));
             });
@@ -3272,16 +3315,19 @@ mod tests {
     fn testing_a_saved_connection_never_loses_its_login_on_save() {
         let _turn = crate::fetching::turn();
         landing_service(Ok(r#"{"collections":[]}"#), "/api/collections");
-        // (what is typed, Remember, what is changed after the Test, whether Save goes on at once)
-        for (typed, remember, change, saves) in [
-            ("", false, "", true),
-            (RIGHT, false, "", true),
-            (RIGHT, false, "name", true),
+        // (what is typed, whether the Test left the session logged in, as one that makes an ArcGIS
+        // token does, Remember, what is changed after the Test, whether Save goes on at once)
+        for (typed, kept, remember, change, saves) in [
+            ("", false, false, "", true),
+            (RIGHT, false, false, "", false),
+            (RIGHT, false, true, "", false),
+            ("", true, false, "", true),
+            ("", true, false, "name", true),
             // The session login is for one origin, method and key name.
-            (RIGHT, false, "key", false),
-            (RIGHT, false, "address", false),
+            ("", true, false, "key", false),
+            ("", true, false, "address", false),
             // A Test never remembers a login, so Save would drop that wish.
-            (RIGHT, true, "", false),
+            ("", true, true, "", false),
         ] {
             let mut app = RustGisApp::with_sample();
             app.session.database_logins.set_store(Some(std::sync::Arc::new(rustgis_engine::data::secrets::MemorySecrets::new())));
@@ -3291,6 +3337,7 @@ mod tests {
             open_edit(&mut app, &id).unwrap();
             app.ui.connection.api_key = typed.into();
             app.ui.connection.remember = remember;
+            app.ui.connection.kept = kept;
             start_test(&mut app);
             finish_test(&mut app);
             assert_eq!(app.ui.connection.remember, remember, "a Test leaves Remember as it was set");
@@ -3301,17 +3348,85 @@ mod tests {
                 _ => {}
             }
             let saved = save(&mut app);
-            assert_eq!(saved.is_ok(), saves, "{typed} {remember} {change}: {saved:?}");
+            assert_eq!(saved.is_ok(), saves, "{typed} {kept} {remember} {change}: {saved:?}");
             if !saves {
                 assert!(saved.unwrap_err().contains("cleared the login"));
-                app.ui.connection.api_key = typed.into();
+                app.ui.connection.api_key = RIGHT.into();
                 save(&mut app).unwrap();
             }
             let c = app.session.connections.find(&id).unwrap().clone();
-            let login = if typed.is_empty() { "RGSYNTH_first_login" } else { typed };
+            let login = if saves { "RGSYNTH_first_login" } else { RIGHT };
             assert_eq!(web::known_secret(&mut app.session, &c).unwrap().expose(), login, "{remember} {change}");
             assert_eq!(c.remembered, remember, "{change}");
         }
+    }
+
+    #[test]
+    fn a_refused_login_never_replaces_the_one_a_saved_connection_has() {
+        let _turn = crate::fetching::turn();
+        for landing_refuses in [false, true] {
+            for auth in ["basic", "header", "query"] {
+                if landing_refuses {
+                    cache::set_fetcher(|_, done| done(Err("HTTP 401".into())));
+                } else {
+                    landing_service(Ok(r#"{"collections":[]}"#), "/api/collections");
+                }
+                let mut app = RustGisApp::with_sample();
+                typed_form(&mut app, "ogcapi", auth, RIGHT);
+                save(&mut app).unwrap();
+                let id = app.session.connections.connections[0].id.clone();
+                let login = |app: &mut RustGisApp| {
+                    let c = app.session.connections.find(&id).unwrap().clone();
+                    web::known_secret(&mut app.session, &c).unwrap().expose().to_string()
+                };
+                let first = login(&mut app);
+
+                open_edit(&mut app, &id).unwrap();
+                type_login(&mut app.ui.connection, "RGSYNTH_wrong_login");
+                start_test(&mut app);
+                finish_test(&mut app);
+                assert!(app.dialogs.error.as_deref().is_some_and(|e| e.contains("401")), "{auth}: {:?}", app.dialogs.error);
+                assert_eq!(login(&mut app), first, "{auth}: the Test replaced the login that works");
+                assert!(save(&mut app).unwrap_err().contains("cleared the login"), "{auth}");
+                assert_eq!(login(&mut app), first, "{auth}");
+
+                // Opened again with nothing typed, the connection keeps what it had.
+                open_edit(&mut app, &id).unwrap();
+                save(&mut app).unwrap();
+                assert_eq!(login(&mut app), first, "{auth}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_test_names_the_address_a_landing_page_redirects_to_when_its_links_need_it() {
+        use rustgis_engine::render::rustgis_tiles::address::Origin;
+        let _turn = crate::fetching::turn();
+        cache::set_fetcher_with_origin(|url, _, done, _| {
+            let clean = logins::inner(cache::split_download_limit(&url).0).to_string();
+            let path = clean.strip_prefix("https://landing-test.example").and_then(|p| p.split('?').next()).unwrap_or_default();
+            let (at, body) = match path {
+                "/api" | "/api/" => (
+                    "https://landing-test.example/api/?f=json",
+                    r#"{"title":"Town","links":[{"rel":"data","type":"application/json","href":"collections"}]}"#,
+                ),
+                "/api/collections" => (clean.as_str(), r#"{"collections":[]}"#),
+                _ => return done(Err("HTTP 404".into())),
+            };
+            done(Ok(cache::Fetched { validators: Default::default(), bytes: body.as_bytes().to_vec(), origin: Origin::named(at) }));
+        });
+        let mut app = RustGisApp::with_sample();
+        typed_form(&mut app, "ogcapi", "header", RIGHT);
+        start_test(&mut app);
+        finish_test(&mut app);
+        let said = app.dialogs.error.clone().unwrap_or_default();
+        assert!(said.contains("redirects to https://landing-test.example/api/."), "{said}");
+        app.ui.connection.address = "https://landing-test.example/api/".into();
+        type_login(&mut app.ui.connection, RIGHT);
+        start_test(&mut app);
+        finish_test(&mut app);
+        assert_eq!(app.dialogs.error, None);
+        assert!(app.dialogs.info.as_deref().unwrap().contains("Town"));
     }
 
     #[test]
@@ -3409,6 +3524,7 @@ mod tests {
                 url: String::new(),
                 connected: String::new(),
                 withheld: false,
+                moved: None,
                 _login: None,
             };
             app.ui.connection.test = Some((json!({}), Slot::default(), context));

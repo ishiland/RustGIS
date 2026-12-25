@@ -156,6 +156,9 @@ fn another_method_picked_after_a_test_still_asks_for_a_login() {
     settle(&mut h);
     h.get_by_role_and_label(Role::Button, "Test").click();
     settle(&mut h);
+    // Its message moves the form when it comes.
+    finish_probe(&mut h);
+    settle(&mut h);
     assert_redacted(&h);
     let method = |h: &mut Harness, name: &str| {
         h.get_by_role_and_label(Role::ComboBox, "Method").click();
