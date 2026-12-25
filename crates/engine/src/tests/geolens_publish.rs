@@ -2837,7 +2837,7 @@ fn a_map_publish_that_stops_part_way_is_marked_as_sent_and_finished_by_the_next(
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn a_stopped_map_publish_names_a_failed_import_before_the_ones_it_leaves_out() {
+fn a_stopped_map_publish_names_every_dataset_it_sent() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let server = GeoLens::new();
     let d = dir("map-stop-many");
@@ -2854,9 +2854,8 @@ fn a_stopped_map_publish_names_a_failed_import_before_the_ones_it_leaves_out() {
     let error = publish_map(&mut s, &c, json!({})).unwrap_err();
     // Only the sentence about what was sent: the failure is also among the problems before it.
     let sent = error.split_once("Sent: ").unwrap().1.split_once(". ").unwrap().0;
-    let mut said = vec![format!("{} (import failed)", layers[21])];
-    said.extend(layers[..19].iter().map(|l| format!("{l} (created)")));
-    said.push("2 more dataset(s) not shown".into());
+    let mut said: Vec<String> = layers[..21].iter().map(|l| format!("{l} (created)")).collect();
+    said.push(format!("{} (import failed)", layers[21]));
     assert_eq!(sent, said.join(", "), "{error}");
 }
 
