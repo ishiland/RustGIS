@@ -421,6 +421,23 @@ fn a_view_and_its_bookmarks_keep_the_way_they_face_and_their_tilt() {
 }
 
 #[test]
+fn a_layer_that_cant_be_selected_keeps_its_pop_ups_where_the_mode_shows_them() {
+    use rustgis_map::PopupMode;
+    let (mut m, id) = map_with(POLYGONS, "parcels");
+    for selectable in [true, false] {
+        m.layer_mut(id).unwrap().selectable = selectable;
+        for mode in PopupMode::ALL {
+            m.popup_mode = mode;
+            let p = map::plan(&m, "k", &|l: &Layer| Shows::Upload(format!("k-l{}", l.id)), &[]);
+            let shown = mode != PopupMode::None && (selectable || mode != PopupMode::Selectable);
+            assert_eq!(p.entry["layers"][0]["popup_config"]["enabled"], json!(shown), "{mode:?} {selectable}");
+            let said = p.loss.iter().any(|l| l.path == "settings" && l.detail.contains("pop-ups of only the layer selected"));
+            assert_eq!(said, mode == PopupMode::SelectedInContents, "{mode:?}");
+        }
+    }
+}
+
+#[test]
 fn bookmarks_and_field_aliases_left_out_are_counted_by_their_reason() {
     let (mut m, id) = map_with(POLYGONS, "parcels");
     let planned = |m: &Map| {

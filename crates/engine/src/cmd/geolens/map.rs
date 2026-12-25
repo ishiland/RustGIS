@@ -6,7 +6,7 @@
 
 use std::collections::BTreeMap;
 
-use rustgis_map::{Drawn, Layer, Map};
+use rustgis_map::{Drawn, Layer, Map, PopupMode};
 use serde_json::{Value, json};
 
 use super::desktop::on_one_line;
@@ -173,7 +173,11 @@ pub(super) fn plan(m: &Map, map_key: &str, shows: &dyn Fn(&Layer) -> Shows, base
     let mut layers: Vec<Value> = Vec::new();
     let mut uploads: Vec<Upload> = Vec::new();
     let mut shown: Vec<u32> = Vec::new();
-    let popups = m.popup_mode != rustgis_map::PopupMode::None;
+    let popups = |l: &Layer| match m.popup_mode {
+        PopupMode::None => false,
+        PopupMode::Selectable => l.selectable,
+        _ => true,
+    };
     let order = m.draw_order();
     // The bottom web basemap that is one the server offers becomes the map's.
     let basemap = order
@@ -195,7 +199,7 @@ pub(super) fn plan(m: &Map, map_key: &str, shows: &dyn Fn(&Layer) -> Shows, base
             }
             Drawn::Layer(i) => {
                 let Some(l) = m.layers.get(i) else { continue };
-                if let Some(entry) = layer_entry(m, l, shows(l), popups, &mut uploads, &mut loss) {
+                if let Some(entry) = layer_entry(m, l, shows(l), popups(l), &mut uploads, &mut loss) {
                     layers.push(entry);
                     shown.push(l.id);
                 }
@@ -210,6 +214,10 @@ pub(super) fn plan(m: &Map, map_key: &str, shows: &dyn Fn(&Layer) -> Shows, base
         (!m.animation.is_empty(), "the animation"),
         (m.view.terrain.is_some(), "3D terrain"),
         (m.label_display.paused, "labels switched off for the whole map (GeoLens draws them)"),
+        (
+            m.popup_mode == PopupMode::SelectedInContents,
+            "pop-ups of only the layer selected in the Layers pane (GeoLens shows every layer's)",
+        ),
         (steep, "a view or bookmark tilted past 60 degrees (GeoLens tilts to 60)"),
     ]
     .into_iter()
@@ -382,7 +390,7 @@ fn layer_entry(m: &Map, l: &Layer, shows: Shows, popups: bool, uploads: &mut Vec
         "layout": {},
         "filter": null,
         "label_config": st.label_config,
-        "popup_config": {"enabled": popups && l.selectable && !raster, "expression": null, "visible_fields": null},
+        "popup_config": {"enabled": popups && !raster, "expression": null, "visible_fields": null},
     });
     if let (Some(e), Some(d)) = (entry.as_object_mut(), dataset.as_object()) {
         e.extend(d.clone());
