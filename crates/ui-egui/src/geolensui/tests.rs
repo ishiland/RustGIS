@@ -1812,6 +1812,7 @@ fn import_warnings_reach_the_user_as_sentences() {
         {"kind": "reserved_rename", "details": [{"original": "fid", "renamed": "src_fid"}, {"original": "a\nb", "renamed": "id"}]},
         {"kind": "dbf_truncation_collision", "details": [{"truncated": "population", "originals": ["population_2020", "population_2021"]}]},
         {"kind": "zm_dropped", "details": {"features": 4}},
+        {"kind": "manifest_attribute_unmatched", "details": {"source_names": ["gid"]}},
         {"kind": "mercator_clip", "details": {"dropped_features": 0, "clipped_features": 0, "clip_skipped": true}},
         {"kind": "later_kind", "details": {"features": 4}},
     ]}));
@@ -1824,6 +1825,7 @@ fn import_warnings_reach_the_user_as_sentences() {
         "GeoLens renamed fields whose names it can't use: \"fid\" is now \"src_fid\", \"a b\" is now \"id\" (reserved_rename)",
         "Field names cut to 10 characters came out the same, so fields may have been merged: \"population_2020\", \"population_2021\" became \"population\" (dbf_truncation_collision)",
         "GeoLens didn't keep the Z or M values of 4 feature(s); their X and Y are unchanged (zm_dropped)",
+        "GeoLens couldn't match these fields to its columns, so their aliases aren't shown there: \"gid\" (manifest_attribute_unmatched)",
         "GeoLens didn't check the shapes against Web Mercator's limits (longitude ±180°, latitude ±85.06°), so any outside them may not show on its maps (mercator_clip)",
         "GeoLens gave no readable text for its import warning later_kind",
     ] {

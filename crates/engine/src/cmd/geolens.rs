@@ -1321,6 +1321,13 @@ mod desktop {
                 let renamed = renamed.filter_map(|d| Some(format!("{} is now {}", name(&d["original"])?, name(&d["renamed"])?))).collect();
                 Some(format!("GeoLens renamed fields whose names it can't use: {}", list(renamed, 5)?))
             }
+            "manifest_attribute_unmatched" => {
+                let fields = details["source_names"].as_array()?.iter().filter_map(name).collect();
+                Some(format!(
+                    "GeoLens couldn't match these fields to its columns, so their aliases aren't shown there: {}",
+                    list(fields, 5)?
+                ))
+            }
             "dbf_truncation_collision" => {
                 let merged = details.as_array()?.iter().filter_map(|d| {
                     let originals = d["originals"].as_array()?.iter().filter_map(name).collect();
@@ -1749,6 +1756,7 @@ mod desktop {
                 ("zm_dropped", json!({})),
                 ("reserved_rename", json!([{"original": "fid"}])),
                 ("dbf_truncation_collision", json!([])),
+                ("manifest_attribute_unmatched", json!({"source_names": []})),
                 ("later_kind", json!({"features": 4})),
             ] {
                 assert_eq!(said(json!({"kind": kind, "details": details})), format!("{unreadable} {kind}"));
