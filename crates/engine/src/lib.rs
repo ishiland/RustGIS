@@ -5974,8 +5974,9 @@ impl Session {
     }
 
     /// Restoring a project keeps the latest server state and dataset keys while restoring
-    /// local map bindings, and a published map gives none of the layer ids its item holds again. Items removed by `share.removeItem` return only
-    /// when restoring a state before their removal. Returns whether the list needs saving.
+    /// local map bindings, and a published map gives none of the layer ids its item holds again.
+    /// Items removed by `share.removeItem` return only when restoring a state before their removal.
+    /// Returns whether the list needs saving.
     fn keep_shared_remote(&mut self, before: &Project) -> bool {
         let removed =
             |p: &Project, i: &cmd::sharing::SharedItem| i.remote.as_ref().is_some_and(|r| p.removed_shared_keys.contains(&r.dataset_key));
@@ -6018,9 +6019,13 @@ impl Session {
         live.extend(back);
         live.sort_by_key(|i| i.id);
         // The state left may no longer have the map, so the ids its item sent are kept from here.
-        for r in live.iter().filter(|i| i.kind == cmd::geolens::MAP_KIND).filter_map(|i| i.remote.as_ref()) {
+        // An item bound to no map, as when it was made and its map removed in the step taken back,
+        // still has the map's name.
+        for i in live.iter().filter(|i| i.kind == cmd::geolens::MAP_KIND) {
+            let Some(r) = i.remote.as_ref() else { continue };
+            let name = if r.map.is_empty() { &i.source } else { &r.map };
             let last = r.datasets.iter().map(|d| d.layer_id).max();
-            if let Some((m, id)) = self.project.maps.iter_mut().find(|m| m.name == r.map).zip(last) {
+            if let Some((m, id)) = self.project.maps.iter_mut().find(|m| m.name == *name).zip(last) {
                 m.keep_layer_id(id);
             }
         }

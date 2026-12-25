@@ -3402,6 +3402,47 @@ fn a_published_map_that_was_removed_and_comes_back_doesnt_give_its_layers_id_aga
     }
 }
 
+/// As above, with the map's first Analyze in the step that also removes it: its item then belongs
+/// to no map, and can be named for this one.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_map_first_analyzed_and_removed_in_one_step_doesnt_give_its_layers_id_again() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    for fails in [true, false] {
+        let server = GeoLens::new();
+        let d = dir(&format!("map-first-removed-{fails}"));
+        let (mut s, c) = map_session(&server, &d);
+        s.run("map.new", &json!({"name": "Other"})).unwrap();
+        s.run("map.activate", &json!({"name": "Other"})).unwrap();
+        let mut x_id = 0;
+        let ran = s.guarded("Task", true, |s| {
+            add_layer(s, &d, "x", POINTS);
+            x_id = s.map().layer_by_name("x").unwrap().id;
+            analyze_map(s, &c);
+            publish_map(s, &c, json!({}))?;
+            s.run("map.remove", &json!({"name": "Other"}))?;
+            if fails { Err("a later step failed".into()) } else { Ok(Value::Null) }
+        });
+        assert_eq!(ran.is_err(), fails, "{ran:?}");
+        if !fails {
+            s.run("edit.undo", &Value::Null).unwrap();
+        }
+        s.run("map.activate", &json!({"name": "Other"})).unwrap();
+        assert!(s.map().layer_by_name("x").is_none());
+        let old = map_items(&s).into_iter().find(|i| i.source == "Other").unwrap();
+        let remote = old.remote.as_ref().unwrap();
+        assert_eq!(remote.map, "");
+        let x_key = remote.datasets.iter().find(|d| d.layer == "x").unwrap().key.clone();
+        std::fs::create_dir_all(d.0.join("other")).unwrap();
+        add_layer(&mut s, &d, "other/x", POINTS);
+        assert_ne!(s.map().layer_by_name("x").unwrap().id, x_id, "the id is x's on the server");
+        let named = s.run("share.analyzeGeoLens", &json!({"connection": c, "target": "webMap", "item": old.id})).unwrap();
+        assert_eq!(named["item"], old.id);
+        let x = named["layers"].as_array().unwrap().iter().find(|l| l["name"] == "x").unwrap();
+        assert!(x["datasetKey"].is_string() && x["datasetKey"] != x_key.as_str(), "{x}");
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_layer_read_from_the_same_server_is_shown_from_there_and_not_uploaded() {
