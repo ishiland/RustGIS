@@ -156,15 +156,29 @@ mod desktop {
         if !same_server(&r.server, server) {
             return Err(format!("shared item {n} was published to {}; name a connection to that server", r.server));
         }
-        // An item recorded without its layer's id is matched by its name.
-        let owner = match r.layer_id {
-            Some(id) => unique_map(maps, &r.map)?.and_then(|m| m.layer(id)).filter(|_| (r.map.as_str(), id) != at),
-            None => maps.iter().flat_map(|m| &m.layers).find(|l| l.name == item.source).filter(|_| item.source != layer),
+        let recorded = match r.layer_id {
+            Some(id) => unique_map(maps, &r.map)?.and_then(|m| Some((m, m.layer(id)?))),
+            None => None,
         };
-        if let Some(owner) = owner {
+        let owner = match recorded {
+            Some((m, l)) => ((m.name.as_str(), l.id) != at).then_some((m, l)),
+            // Its map may only have been renamed, or copied before it was removed, so the layer is
+            // looked for by the item's name. A layer of that name may take the item itself, unless
+            // another one has the recorded id too: ids are per map, so either could be the layer.
+            None => maps.iter().flat_map(|m| m.layers.iter().map(move |l| (m, l))).find(|(m, l)| {
+                (m.name.as_str(), l.id) != at && l.name == item.source && (item.source != layer || r.layer_id == Some(l.id))
+            }),
+        };
+        if let Some((map, _)) = owner.filter(|_| recorded.is_none() && item.source == layer) {
             return Err(format!(
-                "shared item {n} is {}'s, a layer still in the project: name {layer}'s own item, or publish it as new (share.analyzeGeoLens with \"asNew\": true, then share.publishGeoLens with the \"item\" it answers)",
-                owner.name
+                "shared item {n} matches two layers named {layer}: this one (map {}) and a layer still in the project (map {}). Rename or remove the one it isn't for, or publish this one as new (share.analyzeGeoLens with \"asNew\": true, then share.publishGeoLens with the \"item\" it answers)",
+                at.0, map.name
+            ));
+        }
+        if let Some((map, owner)) = owner {
+            return Err(format!(
+                "shared item {n} is {}'s, a layer still in the project (map {}): name {layer}'s own item, or publish it as new (share.analyzeGeoLens with \"asNew\": true, then share.publishGeoLens with the \"item\" it answers)",
+                owner.name, map.name
             ));
         }
         Ok(())
@@ -944,7 +958,9 @@ mod desktop {
 
     /// Whether a `mercator_clip` with these `details` checked the shapes and changed none.
     fn lost_nothing(details: &Value) -> bool {
-        details["dropped_features"] == 0 && details["clipped_features"] == 0 && details["clip_skipped"] != true
+        details["dropped_features"] == 0
+            && details["clipped_features"] == 0
+            && matches!(details["clip_skipped"], Value::Null | Value::Bool(false))
     }
 
     /// GeoLens's import warning `kind` as a sentence; none for a kind or details not known here.
@@ -961,6 +977,9 @@ mod desktop {
         match kind {
             "mercator_clip" => {
                 let (dropped, clipped) = (count("dropped_features")?, count("clipped_features")?);
+                if (dropped, clipped) == (0, 0) && !details["clip_skipped"].is_boolean() {
+                    return None;
+                }
                 Some(if details["clip_skipped"] == true {
                     "GeoLens didn't check the shapes against Web Mercator's limits (longitude ±180°, latitude ±85.06°), so any outside them may not show on its maps".into()
                 } else {
@@ -1187,6 +1206,12 @@ mod desktop {
                 let said = at_most(unaccepted.iter().map(|m| m.said(&server)).collect(), 20, "warning(s)");
                 let then = if unaccepted.iter().any(|m| !acceptable(&m.code)) {
                     "A warning without a code such as A053 can't be accepted: change what it names and publish again".to_string()
+                } else if accept.iter().chain(unaccepted.iter().map(|m| &m.code)).collect::<std::collections::HashSet<_>>().len()
+                    > MAX_ACCEPT
+                {
+                    format!(
+                        "A publish can accept at most {MAX_ACCEPT} different warning codes: change what the warnings name and publish again"
+                    )
                 } else {
                     format!("Publish again with \"accept\": [{}] to go ahead", codes.join(", "))
                 };
@@ -1359,6 +1384,18 @@ mod desktop {
                 said(json!({"kind": "mercator_clip", "details": {"dropped_features": dropped, "clipped_features": clipped}}))
             };
             assert_eq!(clip(0, 0), "nothing");
+            let flagged = |flag: Value, clipped: u64| {
+                said(
+                    json!({"kind": "mercator_clip", "details": {"dropped_features": 0, "clipped_features": clipped, "clip_skipped": flag}}),
+                )
+            };
+            assert_eq!(flagged(json!(false), 0), "nothing");
+            assert!(flagged(json!(true), 0).contains("didn't check the shapes"));
+            // A flag that can't be read doesn't hide the warning, nor what it counts.
+            for flag in [json!("true"), json!(1), json!({})] {
+                assert_eq!(flagged(flag.clone(), 0), "GeoLens gave no readable text for its import warning mercator_clip");
+                assert!(flagged(flag, 2).contains("2 crossing them were cut"));
+            }
             let lost = clip(3, 2);
             assert!(lost.contains("3 feature(s) outside them lost their shape, and 2 crossing them were cut"), "{lost}");
             assert!(clip(3, 0).contains("3 feature(s)") && clip(0, 2).contains("2 crossing"));

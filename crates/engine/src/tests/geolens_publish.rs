@@ -868,9 +868,16 @@ fn geolens_publish_requires_analyze_after_a_copy_takes_the_old_map_name() {
     }
     assert!(server.asked().is_empty());
     s.run("edit.undo", &Value::Null).unwrap();
+    // The copy's layer has the same name and id, so neither takes the item until one is renamed.
+    for map in ["Original", "Map"] {
+        s.run("map.activate", &json!({"name": map})).unwrap();
+        assert!(s.run("share.analyzeGeoLens", &named).unwrap_err().contains("matches two layers named pontos"), "{map}");
+    }
+    s.run("layer.rename", &json!({"layer": "pontos", "name": "copied"})).unwrap();
     s.run("map.activate", &json!({"name": "Original"})).unwrap();
     assert_eq!(s.run("share.analyzeGeoLens", &named).unwrap()["datasetKey"], first["datasetKey"]);
     s.run("map.activate", &json!({"name": "Map"})).unwrap();
+    s.run("layer.rename", &json!({"layer": "copied", "name": "pontos"})).unwrap();
     server.forget();
     for command in ["share.analyzeGeoLens", "share.publishGeoLens"] {
         let error = s.run(command, &named).unwrap_err();
@@ -1141,6 +1148,110 @@ fn geolens_publish_refuses_as_new_and_another_layers_item() {
     let error = s.run("share.publishGeoLens", &json!({"connection": c, "layer": "pontos 2020", "item": first["item"]})).unwrap_err();
     assert!(error.contains("shared item 1 is pontos's") && error.contains("share.analyzeGeoLens for pontos 2020"), "{error}");
     assert!(server.asked().is_empty(), "nothing is sent");
+}
+
+/// A layer whose map was renamed, or that lives on in a copy of a removed map, still has its dataset:
+/// another layer can't take the item, however it is named.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn geolens_refuses_another_layers_item_after_its_map_is_renamed_or_removed() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    for removed in [false, true] {
+        let server = GeoLens::new();
+        let d = dir("detached-item");
+        let (mut s, c) = session(&server, &d);
+        let owner = s.map().layer_by_name("pontos").unwrap().id;
+        let first = s.run("share.analyzeGeoLens", &json!({"connection": c})).unwrap();
+        s.run("project.save", &json!({"path": d.0.join("d.rgis")})).unwrap();
+        s.run("share.publishGeoLens", &json!({"connection": c})).unwrap();
+        let added = s.run("layer.addData", &json!({"path": d.0.join("pontos.geojson")})).unwrap();
+        s.run("layer.rename", &json!({"layer": added["layer"], "name": "Roads"})).unwrap();
+        if removed {
+            s.run("map.duplicate", &json!({"name": "Copy"})).unwrap();
+            s.run("map.remove", &json!({"name": "Map"})).unwrap();
+        } else {
+            s.run("map.rename", &json!({"name": "Copy"})).unwrap();
+        }
+        // A layer of the same name in another map isn't the one published either.
+        s.run("map.new", &json!({"name": "Other"})).unwrap();
+        s.run("layer.addData", &json!({"path": d.0.join("pontos.geojson")})).unwrap();
+        s.run("layer.rename", &json!({"layer": "pontos", "name": "first"})).unwrap();
+        let namesake = s.run("layer.addData", &json!({"path": d.0.join("pontos.geojson")})).unwrap()["layer"].clone();
+        assert_ne!(namesake, owner);
+        server.forget();
+        let detached = geolens_items(&s)[0].remote.clone().unwrap().map;
+        // A project saved before this check can name a map that is gone.
+        for map in [detached.as_str(), "Gone"] {
+            s.project.shared[0].remote.as_mut().unwrap().map = map.to_string();
+            let kept = geolens_items(&s);
+            for (at, layer) in [("Copy", json!("Roads")), ("Other", namesake.clone()), ("Other", json!("first"))] {
+                s.run("map.activate", &json!({"name": at})).unwrap();
+                let id = s.layer_id(&json!({"layer": layer})).unwrap();
+                assert_eq!(crate::cmd::geolens::reusable_item(&s, &server.api, id), None, "{at} {layer}");
+                for command in ["share.analyzeGeoLens", "share.publishGeoLens"] {
+                    let error = s.run(command, &json!({"connection": c, "layer": layer, "item": first["item"]})).unwrap_err();
+                    let whose = if layer == namesake { "matches two layers named pontos" } else { "is pontos's" };
+                    assert!(
+                        error.contains(&format!("shared item 1 {whose}")) && error.contains("a layer still in the project (map Copy)"),
+                        "{command} {at} {layer}: {error}"
+                    );
+                    assert!(error.contains("\"asNew\": true"), "{error}");
+                }
+            }
+            assert_eq!(geolens_items(&s), kept);
+        }
+        assert!(server.asked().is_empty(), "nothing is sent");
+        // The layer itself takes its item back.
+        s.run("map.activate", &json!({"name": "Copy"})).unwrap();
+        assert_eq!(crate::cmd::geolens::reusable_item(&s, &server.api, owner), Some(1));
+        let again = s.run("share.analyzeGeoLens", &json!({"connection": c, "layer": "pontos", "item": first["item"]})).unwrap();
+        assert_eq!(again["datasetKey"], first["datasetKey"]);
+    }
+}
+
+/// Layer ids are per map: a layer of another file with the item's name and layer id isn't its layer.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn geolens_refuses_an_item_two_layers_of_one_name_and_id_could_have() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("same-name-and-id");
+    let (mut s, c) = session(&server, &d);
+    let id = s.map().layer_by_name("pontos").unwrap().id;
+    let first = s.run("share.analyzeGeoLens", &json!({"connection": c})).unwrap();
+    s.run("project.save", &json!({"path": d.0.join("s.rgis")})).unwrap();
+    s.run("share.publishGeoLens", &json!({"connection": c})).unwrap();
+    s.run("map.rename", &json!({"name": "Plan"})).unwrap();
+    s.run("map.new", &json!({"name": "Other"})).unwrap();
+    s.run("layer.addData", &json!({"path": d.0.join("pontos.geojson")})).unwrap();
+    assert_eq!(s.map().layer_by_name("pontos").unwrap().id, id);
+    server.forget();
+    let named = json!({"connection": c, "layer": "pontos", "item": first["item"]});
+    // As the rename leaves it, and as an older RustGIS saved it.
+    for map in ["", "Map"] {
+        s.project.shared[0].remote.as_mut().unwrap().map = map.to_string();
+        let kept = geolens_items(&s);
+        for (at, other) in [("Other", "Plan"), ("Plan", "Other")] {
+            s.run("map.activate", &json!({"name": at})).unwrap();
+            assert_eq!(crate::cmd::geolens::reusable_item(&s, &server.api, id), None, "{at}");
+            for command in ["share.analyzeGeoLens", "share.publishGeoLens"] {
+                let error = s.run(command, &named).unwrap_err();
+                assert!(
+                    error.contains(&format!(
+                        "two layers named pontos: this one (map {at}) and a layer still in the project (map {other}). Rename or remove"
+                    )),
+                    "{command} {at}: {error}"
+                );
+            }
+        }
+        assert_eq!(geolens_items(&s), kept);
+    }
+    assert!(server.asked().is_empty(), "nothing is sent");
+    s.run("map.activate", &json!({"name": "Other"})).unwrap();
+    s.run("layer.rename", &json!({"layer": "pontos", "name": "others"})).unwrap();
+    s.run("map.activate", &json!({"name": "Plan"})).unwrap();
+    assert_eq!(crate::cmd::geolens::reusable_item(&s, &server.api, id), Some(1));
+    assert_eq!(s.run("share.analyzeGeoLens", &named).unwrap()["datasetKey"], first["datasetKey"]);
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -751,6 +751,7 @@ fn awkward_warnings_are_read_from_the_engines_own_sentence() {
     assert_eq!(rows[0].text, "Features in \"Roads (2024); draft\" were edited in GeoLens since the last publish.");
     assert_eq!(rows[0].code.as_deref(), Some("A053"));
     assert!(h.query_by_label_contains("goes ahead despite A053, A054, this time only").is_some());
+    assert!(h.query_by_label_contains("the warnings not shown here").is_none());
     assert!(h.query_by_label("Accept and Publish").is_some());
 
     server.state.lock().unwrap().warnings = (0..21).map(|n| (format!("A{:03}", 100 + n), format!("Warning {n}."))).collect();
@@ -758,6 +759,7 @@ fn awkward_warnings_are_read_from_the_engines_own_sentence() {
     let (codes, rows, _) = stop(&h);
     assert_eq!(codes.len(), 21, "Accept sends every code, those not listed too");
     assert_eq!(rows.last().map(|r| r.text.as_str()), Some("1 more warning(s) not shown"));
+    assert!(h.query_by_label_contains("this time only. That includes the warnings not shown here").is_some());
     assert!(h.query_by_label("Accept and Publish").is_some());
 
     // A warning without a code can't be accepted, and the pane says so.
@@ -772,6 +774,76 @@ fn awkward_warnings_are_read_from_the_engines_own_sentence() {
         assert!(h.query_by_label("Accept and Publish").is_none());
     }
     assert!(server.applied().is_empty());
+}
+
+/// The engine takes at most 64 codes to accept, those a stopped publish already accepted included:
+/// past that the pane says so and offers no Accept.
+#[test]
+fn more_codes_than_a_publish_accepts_offer_no_accept() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness();
+    ready(&mut h, &server);
+    choose_connection(&mut h);
+    click(&mut h, "Analyze");
+    h.state_mut().session.run("project.save", &json!({"path": dir.path().join("p.rgis")})).unwrap();
+    // Clicked without the pointer: twenty warnings push the buttons below the edge.
+    let press = |h: &mut Harness<'static, RustGisApp>, label: &str| {
+        control(h, label).click_accesskit();
+        h.run_steps(3);
+    };
+    let warn = |codes: std::ops::Range<usize>| {
+        server.state.lock().unwrap().warnings = codes.map(|n| (format!("A{n:03}"), format!("Warning {n}."))).collect();
+    };
+    let refused = |h: &Harness<'static, RustGisApp>, listed: usize| {
+        let (codes, rows, why) = stop(h);
+        let why = why.expect("the pane says why nothing can be accepted");
+        assert!(codes.is_empty() && why.contains("at most 64 different warning codes"), "{why}");
+        assert_eq!(rows.len(), listed, "{rows:?}");
+        assert!(h.query_by_label("Accept and Publish").is_none());
+        assert!(h.query_by_label(why).is_some());
+    };
+    warn(100..165);
+    press(&mut h, "Publish");
+    refused(&h, 21); // Twenty, and how many more.
+
+    // Sixty accepted, then five others in the next dry run.
+    warn(100..160);
+    press(&mut h, "Publish");
+    warn(100..165);
+    press(&mut h, "Accept and Publish");
+    refused(&h, 5);
+    assert!(server.applied().is_empty());
+
+    warn(100..164);
+    press(&mut h, "Publish");
+    assert_eq!(stop(&h).0.len(), 64);
+    press(&mut h, "Accept and Publish");
+    assert_eq!(server.applied().len(), 1, "64 are accepted");
+}
+
+/// What another command answers isn't the pane's, and leaves its run under way.
+#[test]
+fn another_commands_answer_leaves_the_run() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let (resume, paused) = mpsc::channel();
+    server.state.lock().unwrap().pause_upload = Some(paused);
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness();
+    h.state_mut().reads_off_frame = true;
+    ready(&mut h, &server);
+    choose_connection(&mut h);
+    click(&mut h, "Analyze");
+    wait_landed(&mut h, "Analyze");
+    h.state_mut().session.run("project.save", &json!({"path": dir.path().join("p.rgis")})).unwrap();
+    click(&mut h, "Publish");
+    super::landed(h.state_mut(), super::ANALYZE, &Err("not the pane's".into()), 0);
+    assert!(h.state().ui.geolens.running.as_ref().is_some_and(|(command, ..)| *command == super::PUBLISH));
+    resume.send(()).unwrap();
+    wait_landed(&mut h, "Publish");
+    assert!(matches!(h.state().ui.geolens.outcome, Some((_, super::Outcome::Done { .. }))));
 }
 
 /// Cancel stays where it is when the progress bar appears, so one click on it is enough, and

@@ -9,7 +9,7 @@
 use egui::{RichText, Ui};
 use serde_json::{Value, json};
 
-use rustgis_engine::cmd::geolens::STOPPED_AT_WARNINGS;
+use rustgis_engine::cmd::geolens::{MAX_DESCRIPTION, STOPPED_AT_WARNINGS, description, same_server, tags};
 
 use crate::theme::{Tokens, semibold};
 use crate::{RustGisApp, i18n};
@@ -200,8 +200,6 @@ pub(crate) fn open_login(app: &mut RustGisApp, p: &Value) -> Result<(), String> 
     Ok(())
 }
 
-use rustgis_engine::cmd::geolens::{MAX_DESCRIPTION, description, same_server, tags};
-
 fn api_address(address: &str) -> &str {
     address.trim().trim_end_matches('/')
 }
@@ -371,10 +369,10 @@ fn run(app: &mut RustGisApp, command: &'static str, mut params: Value, key: Key)
 
 /// Takes what `command` answered, with the notices it gave since `mark`, for the pane's run.
 pub(crate) fn landed(app: &mut RustGisApp, command: &str, done: &Result<Value, String>, mark: u64) {
-    let Some((running, mut key, sent)) = app.ui.geolens.running.take() else { return };
-    if running != command {
+    if app.ui.geolens.running.as_ref().is_none_or(|(running, ..)| *running != command) {
         return;
     }
+    let Some((_, mut key, sent)) = app.ui.geolens.running.take() else { return };
     let said = || app.session.notices_since(mark).iter().filter(|n| !n.error);
     let mut rows: Vec<Row> = said().take(MAX_ROWS).map(row).collect();
     // The session keeps only its latest notices, but counts every one.
@@ -497,6 +495,7 @@ fn refused(e: &str, unsaved: bool, other_project: Option<&str>) -> Outcome {
 const STOP_TAIL: &str =
     ", or publish it as new (share.analyzeGeoLens with \"asNew\": true, then share.publishGeoLens with the \"item\" it answers)";
 const UNCODED: &str = ". A warning without a code such as A053 can't be accepted: change what it names and publish again";
+const TOO_MANY: &str = ". A publish can accept at most 64 different warning codes: change what the warnings name and publish again";
 const ACCEPT_HEAD: &str = ". Publish again with \"accept\": [";
 const ACCEPT_TAIL: &str = "] to go ahead";
 
@@ -507,6 +506,10 @@ fn stopped(e: &str, sent: Value) -> Option<Outcome> {
     let body = e.strip_prefix(STOPPED_AT_WARNINGS)?.strip_suffix(STOP_TAIL)?;
     if let Some(said) = body.strip_suffix(UNCODED) {
         let why = tl!("A warning without a code such as A053 can't be accepted: change what it names and publish again.");
+        return Some(Outcome::Stopped { warnings: warnings(said, &[]), codes: Vec::new(), why: Some(why), sent });
+    }
+    if let Some(said) = body.strip_suffix(TOO_MANY) {
+        let why = tl!("A publish can accept at most 64 different warning codes: change what the warnings name and publish again.");
         return Some(Outcome::Stopped { warnings: warnings(said, &[]), codes: Vec::new(), why: Some(why), sent });
     }
     let parsed =
@@ -532,14 +535,15 @@ fn codes(list: &str) -> Option<Vec<String>> {
     (codes.iter().all(plain) && format!("\"{}\"", codes.join("\", \"")) == list).then_some(codes)
 }
 
+/// How the engine ends its count of the warnings it leaves out.
+const UNLISTED: &str = " more warning(s) not shown";
+
 /// The warnings as the engine joined them, `"<server>: <message> (<code>)"` by `"; "`: split only
 /// where the next one starts with the same server, and a code shown beside a warning only when it
 /// ends with one the engine asked to accept.
 fn warnings(said: &str, codes: &[String]) -> Vec<Row> {
     let (said, more) = match said.rsplit_once("; ") {
-        Some((head, last))
-            if last.ends_with(" more warning(s) not shown") && last.split(' ').next().is_some_and(|n| n.parse::<u32>().is_ok()) =>
-        {
+        Some((head, last)) if last.ends_with(UNLISTED) && last.split(' ').next().is_some_and(|n| n.parse::<u32>().is_ok()) => {
             (head, Some(last))
         }
         _ => (said, None),
@@ -939,16 +943,16 @@ fn outcome(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, shown: &Key) {
                     ui.add(egui::Label::new(RichText::new(*why).color(t.text_dim)).wrap());
                 } else if !codes.is_empty() {
                     let listed = codes.join(", ");
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(i18n::fmt(
-                                "Accept and Publish goes ahead despite {codes}, this time only.",
-                                &[("codes", &listed)],
-                            ))
-                            .color(t.text_dim),
+                    let unlisted = warnings.last().is_some_and(|w| w.text.ends_with(UNLISTED));
+                    let text = if unlisted {
+                        i18n::fmt(
+                            "Accept and Publish goes ahead despite {codes}, this time only. That includes the warnings not shown here.",
+                            &[("codes", &listed)],
                         )
-                        .wrap(),
-                    );
+                    } else {
+                        i18n::fmt("Accept and Publish goes ahead despite {codes}, this time only.", &[("codes", &listed)])
+                    };
+                    ui.add(egui::Label::new(RichText::new(text).color(t.text_dim)).wrap());
                     let r = ui.add_enabled(!long, egui::Button::new(tl!("Accept and Publish")));
                     if r.on_disabled_hover_text(tl!("Shorten the description or the tags first.")).clicked() {
                         // What that publish already accepted stays accepted: its dry run left

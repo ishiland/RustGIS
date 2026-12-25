@@ -277,24 +277,27 @@ server (publish contract 2, GeoLens 1.36 or later) as a dataset, and publishes i
 same dataset after edits. It opens the **To GeoLens** pane, also in **View › Windows**. It runs in
 the desktop app, the command line and Python; the browser can't write the file it uploads.
 
-In the pane, choose the layer (the selected one to start with) and a saved GeoLens connection;
-none is chosen for you. **Analyze** lists what would be published: the features and how many the
-definition query leaves out, the query itself, the fields, the format, the coordinate system,
-the size against the server's limit, and each loss or warning with its code and what to do.
-**Save Project** keeps the dataset's key; then **Publish**. When the server warns, the pane stops
-and shows each warning with its code, and **Accept and Publish** goes ahead despite them, for
-that one publish only. The next publish is checked again. When publishing finishes, use
-**Copy Link** or **Open** to reach the dataset. Warnings from the server's import are listed there
-too; **Messages** also keeps the server's address and each warning's internal name. New datasets are private. Your organization's admins may still
-have access. Once the layer is published, **Publish as New**
-records a new key for it, leaving that dataset as it is. After the map is renamed, or the layer is
-removed and added again under the same name, the pane offers **Update Existing Dataset**, which runs
-Analyze for the earlier dataset so the next Publish updates it. It is offered only when one earlier
-item matches; after the layer itself is renamed, name the item in the command, as below. When a project's GeoLens items were
-published through a connection this computer doesn't have, the pane asks before its first
-request to that server, once per opened project. The pane's progress and **Cancel**
-are those of the export under way, also in the status bar, and what it shows stays while the
-pane is closed. The sections below say what each step does, as commands.
+In the pane, choose the layer (the selected one to start with) and a saved GeoLens connection; none
+is chosen for you. **Analyze** lists what would be published: the features and how many the
+definition query leaves out, the query itself, the fields, the format, the coordinate system, the
+size against the server's limit, and each loss or warning with its code and what to do. **Save
+Project** keeps the dataset's key; then **Publish**. When the server warns, the pane stops and
+shows the first 20 warnings and how many more there are. **Accept and Publish** goes ahead despite
+all of them, for that one publish only, and lists every code it accepts; the pane says when that
+includes warnings it doesn't show. A publish can accept at most 64 different codes; with more, the
+pane doesn't offer it. The next publish is checked again. When publishing finishes, use **Copy
+Link** or **Open** to reach the dataset. Warnings from the server's import are listed there too;
+**Messages** also keeps the server's address and each warning's internal name. New datasets are
+private. Your organization's admins may still have access. Once the layer is published, **Publish
+as New** records a new key for it, leaving that dataset as it is. After the map is renamed, or the
+layer is removed and added again under the same name, the pane offers **Update Existing Dataset**,
+which runs Analyze for the earlier dataset so the next Publish updates it. It is offered only when
+one earlier item matches and no other layer could be the one published; after the layer itself is
+renamed, name the item in the command, as below. When a project's GeoLens items were published
+through a connection this computer doesn't have, the pane asks before its first request to that
+server, once per opened project. The pane's progress and **Cancel** are those of the export under
+way, also in the status bar, and what it shows stays while the pane is closed. The sections below
+say what each step does, as commands.
 
 **Description** and **Tags** are optional; separate tags with commas. GeoLens takes up to 5000
 characters of description and 100 of each tag, and RustGIS sends at most 100 tags. Over a
@@ -354,7 +357,11 @@ Publish as new. After the map is renamed, the layer's next publish asks the same
 Renaming a layer doesn't rename its item, so the renamed layer's next Analyze would make a new
 dataset. Analyze says so and lists the items whose layer name no layer has now; name the old item
 (`"item"`) in Analyze once and it takes the layer's new name. Both commands refuse an item recorded
-for another layer still in the project, and Publish refuses an item that names another layer, so
+for another layer still in the project, also after that layer's map is renamed, or removed with a
+copy of it kept. If another map then has a layer with the same name and layer id, as a copy does,
+they can't tell which layer the item is for and refuse both: rename or remove the other layer, then
+name the item in Analyze. If a layer was renamed together with its map and another layer now has
+its old name, rename that one first too. Publish refuses an item that names another layer, so
 moving an item to a layer is always that Analyze step.
 
 A project keeps up to 1,000 shared items. When it is full, the oldest file share goes off the list
@@ -367,9 +374,10 @@ published as new), publishes go to that item's dataset.
 
 When the server's answer to the final request is lost, unreadable or contradictory, or the
 connection is logged out before it comes, Publish says it is unconfirmed (`publish.unconfirmed`):
-check GeoLens before trying again. The item then counts as sent from this project, so a copy of the
-project asks before updating that dataset. A connection added or changed, or another project opened,
-while the server works doesn't turn a publish it accepted into a failure.
+check GeoLens before trying again. The item then counts as sent from this project. Save the project
+before copying it, so that the copy asks before updating that dataset. If the project was closed
+before the answer came, its item doesn't record that. A connection added or changed, or another
+project opened, while the server works doesn't turn a publish it accepted into a failure.
 
 FlatGeobuf has no date type, so a date field arrives as a date and time at midnight UTC, which
 Analyze doesn't mention. When the server takes no FlatGeobuf, RustGIS sends a GeoPackage, which

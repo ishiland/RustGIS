@@ -328,8 +328,9 @@ fn duplicate_map(s: &mut Session, p: &Value) -> CmdResult {
     Ok(json!({"name": name}))
 }
 
-/// A duplicate keeps the layer ids and may reuse the name. Keep the ids so a detached
-/// item still requires Analyze with the item named, even when the layer names match.
+/// Clears the map in the GeoLens items recorded for layers of map `old`, renamed or removed: a
+/// duplicate has the same layer ids and may take its name. The layer ids stay, so a detached item
+/// still needs Analyze with the item named, even when the layer names match.
 pub(super) fn detach_published_layers(s: &mut Session, old: &str) {
     for r in s.project.shared.iter_mut().filter_map(|i| i.remote.as_mut()) {
         if r.layer_id.is_some() && r.map == old {
