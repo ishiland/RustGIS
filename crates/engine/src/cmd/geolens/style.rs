@@ -6,7 +6,7 @@
 use rustgis_data::raster::ColorHint;
 use rustgis_data::{Dataset, Field, FieldType, GeometryType, Value as Cell};
 use rustgis_map::effects::Blend;
-use rustgis_map::symbology::{LabelClass, LabelPlacement, Marker, Renderer, Symbol};
+use rustgis_map::symbology::{LabelClass, LabelPlacement, Marker, Renderer, Symbol, labels_by_text};
 use rustgis_map::{Layer, Rgba};
 use serde_json::{Map, Value, json};
 
@@ -321,7 +321,21 @@ pub(super) fn raster(l: &Layer, loss: &mut Losses<'_>) -> Styled {
     let Some(rl) = l.raster.as_ref() else { return out };
     let st = &rl.style;
     let mut builder = Map::new();
+    // The upload of a colour raster holds its colour bands whatever draws it, so a style of one of
+    // its bands has nothing to apply to.
+    let one_band_of = rl
+        .preview_ok("reading the bands and value type a publish sends")
+        .filter(|r| matches!(r.color, ColorHint::Rgb { .. }) && r.bands.len() >= 3 && !matches!(st.renderer, RasterRenderer::Rgb { .. }));
+    if let Some(r) = one_band_of {
+        let (renderer, band) = (st.renderer.label(), drawn_band(l, r) + 1);
+        loss.add(
+            "style",
+            LossKind::RasterStyle,
+            format!("its {renderer} renderer of band {band} isn't published: GeoLens draws the raster's own colours"),
+        );
+    }
     match &st.renderer {
+        _ if one_band_of.is_some() => {}
         RasterRenderer::Stretch { ramp, invert, .. } => {
             // GeoLens's gray runs black to white, as RustGIS's own gray does; Greys runs white to
             // black, so it is GeoLens's gray reversed.
@@ -385,6 +399,7 @@ pub(super) fn raster(l: &Layer, loss: &mut Losses<'_>) -> Styled {
         _ => false,
     };
     match st.stretch {
+        _ if one_band_of.is_some() => {}
         Stretch::None if raw => {}
         Stretch::MinMax => {
             builder.insert("stretch".into(), json!("minmax"));
@@ -526,7 +541,13 @@ pub(super) fn vector(l: &Layer, ds: &Dataset, loss: &mut Losses<'_>) -> Styled {
         },
         Renderer::Graduated { field, breaks, symbols, off, .. } => match column(ds, field).filter(|_| !symbols.is_empty()) {
             Some((i, f)) => {
-                config = graduated(kind, (i, f), (breaks, symbols), ds, &mut out, &mut builder, loss);
+                let decimals = match f.ty {
+                    FieldType::Integer => Some(0),
+                    // Values not held may have more decimals than those of the view.
+                    _ if l.is_streamed() => None,
+                    _ => decimals(ds, i),
+                };
+                config = graduated(kind, f, decimals, (breaks, symbols), &mut out, &mut builder, loss);
                 if !off.is_empty() {
                     loss.add("style", LossKind::SymbolStyle, format!("{} classes switched off are drawn", off.len()));
                 }
@@ -686,15 +707,14 @@ fn decimals(ds: &Dataset, fi: usize) -> Option<i32> {
 
 fn graduated(
     kind: Geom,
-    (fi, f): (usize, &Field),
+    f: &Field,
+    decimals: Option<i32>,
     (breaks, symbols): (&[f64], &[Symbol]),
-    ds: &Dataset,
     out: &mut Styled,
     builder: &mut Map<String, Value>,
     loss: &mut Losses<'_>,
 ) -> Option<Map<String, Value>> {
     let n = breaks.len().min(symbols.len());
-    let decimals = if f.ty == FieldType::Integer { Some(0) } else { decimals(ds, fi) };
     let names: Vec<String> = (1..=symbols.len()).map(|i| format!("class {i}")).collect();
     class_differences(kind, names.iter().map(String::as_str).zip(symbols.iter()), loss);
     let first = symbols.first()?;
@@ -814,10 +834,9 @@ fn strokes_and_fills(l: &Layer, kind: Geom, paint: &mut Map<String, Value>, loss
     match (kind, l.line_strokes.as_slice()) {
         (Geom::Line, [one]) if one.offset == 0.0 && one.markers.is_none() => {
             if let Some(c) = one.color {
+                // The stroke's whole colour: the symbol's opacity goes with the symbol's colour.
                 paint.insert("line-color".into(), json!(hex(c)));
-                if c.a() < 255 {
-                    paint.insert("line-opacity".into(), num(alpha(c)));
-                }
+                paint.insert("line-opacity".into(), num(alpha(c)));
             }
             let width = one.width.map(px);
             if let Some(w) = width {
@@ -932,7 +951,8 @@ fn labels(l: &Layer, ds: &Dataset, kind: Geom, loss: &mut Losses<'_>) -> Option<
     if !c.visible {
         return None;
     }
-    let Some((_, f)) = column(ds, &c.field) else {
+    // A text expression that reads comes before the field, as the map draws it.
+    let Some((_, f)) = column(ds, &c.field).filter(|_| !labels_by_text(c, ds)) else {
         loss.add("labels", LossKind::LabelStyle, "labels from an expression aren't published, as GeoLens labels from one field");
         return None;
     };
@@ -989,6 +1009,9 @@ fn labels(l: &Layer, ds: &Dataset, kind: Geom, loss: &mut Losses<'_>) -> Option<
     }
     for (on, what) in [
         (c.where_.as_deref().is_some_and(|w| !w.trim().is_empty()), "the class's query"),
+        (c.by.size.is_some(), "sizes from an expression"),
+        (c.by.color.is_some(), "colours from an expression"),
+        (c.by.angle.is_some(), "angles from an expression"),
         (c.bold, "bold"),
         (c.italic, "italic"),
         (c.font.is_some(), "the font"),

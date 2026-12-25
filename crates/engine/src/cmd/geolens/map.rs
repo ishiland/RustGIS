@@ -21,6 +21,8 @@ pub(super) const MAX_MAP_LAYERS: usize = 200;
 const MAX_BOOKMARKS: usize = 100;
 /// The view a bookmark's extent is taken from, in logical pixels.
 const BOOKMARK_VIEW: (f64, f64) = (1280.0, 800.0);
+/// The most GeoLens tilts a map, in degrees; it answers a steeper view with a warning.
+const MAX_PITCH: f64 = 60.0;
 
 /// What a layer's map layer shows.
 #[derive(Clone, Debug, PartialEq)]
@@ -85,7 +87,8 @@ fn micro(v: f64) -> f64 {
 }
 
 /// The camera as the manifest's `view`: the map's centre in longitude and latitude (whatever its
-/// projection), and the Web Mercator zoom that draws the same ground per pixel there.
+/// projection), the Web Mercator zoom that draws the same ground per pixel there, and which way it
+/// faces and tilts, in MapLibre's degrees as RustGIS has them.
 fn view_of(m: &Map) -> Option<Value> {
     let c = m.center_lonlat();
     let ground = m.ground_res();
@@ -95,16 +98,35 @@ fn view_of(m: &Map) -> Option<Value> {
         return None;
     }
     let zoom = (zoom.clamp(0.0, 24.0) * 100.0).round() / 100.0;
-    Some(json!({"center": [micro(c.x.clamp(-180.0, 180.0)), micro(c.y.clamp(-90.0, 90.0))], "zoom": zoom, "bearing": 0, "pitch": 0}))
+    let (bearing, pitch) = facing(&m.camera);
+    let center = [micro(c.x.clamp(-180.0, 180.0)), micro(c.y.clamp(-90.0, 90.0))];
+    Some(json!({"center": center, "zoom": zoom, "bearing": style::num(bearing), "pitch": style::num(pitch)}))
+}
+
+/// The bearing and pitch published for a camera, the pitch within what GeoLens tilts to.
+fn facing(c: &rustgis_map::Camera) -> (f64, f64) {
+    use rustgis_map::camera::{normalize_bearing, normalize_pitch};
+    (micro(normalize_bearing(c.bearing)), micro(normalize_pitch(c.pitch).min(MAX_PITCH)))
+}
+
+/// The ground a bookmark's extent covers. GeoLens turns the extent to the bookmark's bearing and
+/// zooms out until all of it shows, so a turned view's is shrunk by as much, and its tilt is left
+/// out: going to the bookmark then draws it at the scale it has here.
+fn bookmark_extent(c: &rustgis_map::Camera) -> rustgis_geom::Extent {
+    let (w, h) = BOOKMARK_VIEW;
+    let (sin, cos) = facing(c).0.to_radians().sin_cos();
+    let (sin, cos) = (sin.abs(), cos.abs());
+    let fit = (w / (w * cos + h * sin)).min(h / (w * sin + h * cos));
+    rustgis_map::Camera::new(c.center, c.res * fit).extent(w, h)
 }
 
 /// The map's bookmarks as extents in longitude and latitude, each what a 1280 × 800 view of its
-/// camera shows; one whose corners have no longitude and latitude is left out.
+/// camera shows, with the way it faces and tilts; one whose corners have no longitude and latitude is left out.
 fn bookmarks_of(m: &Map) -> Vec<Value> {
     m.bookmarks
         .iter()
         .filter_map(|b| {
-            let e = b.camera.extent(BOOKMARK_VIEW.0, BOOKMARK_VIEW.1);
+            let e = bookmark_extent(&b.camera);
             let corners = [(e.min_x, e.min_y), (e.max_x, e.max_y), (e.min_x, e.max_y), (e.max_x, e.min_y)];
             let ll: Vec<_> = corners.iter().filter_map(|&(x, y)| m.to_lonlat(rustgis_geom::Coord::new(x, y))).collect();
             if ll.len() < 4 || ll.iter().any(|c| !(c.x.is_finite() && c.y.is_finite())) {
@@ -113,8 +135,16 @@ fn bookmarks_of(m: &Map) -> Vec<Value> {
             let fold = |f: fn(f64, f64) -> f64, pick: fn(&rustgis_geom::Coord) -> f64, start: f64| ll.iter().map(pick).fold(start, f);
             let (w, s) = (fold(f64::min, |c| c.x, f64::MAX).clamp(-180.0, 180.0), fold(f64::min, |c| c.y, f64::MAX).clamp(-90.0, 90.0));
             let (east, n) = (fold(f64::max, |c| c.x, f64::MIN).clamp(-180.0, 180.0), fold(f64::max, |c| c.y, f64::MIN).clamp(-90.0, 90.0));
-            (w < east && s < n)
-                .then(|| json!({"name": clip(&b.name, 120, "Bookmark"), "extent": [micro(w), micro(s), micro(east), micro(n)]}))
+            let (bearing, pitch) = facing(&b.camera);
+            (w < east && s < n).then(|| {
+                let mut mark = json!({"name": clip(&b.name, 120, "Bookmark"), "extent": [micro(w), micro(s), micro(east), micro(n)]});
+                for (what, degrees) in [("bearing", bearing), ("pitch", pitch)] {
+                    if degrees != 0.0 {
+                        mark[what] = style::num(degrees);
+                    }
+                }
+                mark
+            })
         })
         .take(MAX_BOOKMARKS)
         .collect()
@@ -171,6 +201,7 @@ pub(super) fn plan(m: &Map, map_key: &str, shows: &dyn Fn(&Layer) -> Shows, base
             }
         }
     }
+    let steep = std::iter::once(&m.camera).chain(m.bookmarks.iter().map(|b| &b.camera)).any(|c| c.pitch > MAX_PITCH);
     let settings: Vec<&str> = [
         (m.projection != rustgis_map::Projection::WebMercator, "its projection (GeoLens draws Web Mercator)"),
         (m.swipe.is_some(), "the swipe comparison"),
@@ -178,6 +209,7 @@ pub(super) fn plan(m: &Map, map_key: &str, shows: &dyn Fn(&Layer) -> Shows, base
         (!m.animation.is_empty(), "the animation"),
         (m.view.terrain.is_some(), "3D terrain"),
         (m.label_display.paused, "labels switched off for the whole map (GeoLens draws them)"),
+        (steep, "a view or bookmark tilted past 60 degrees (GeoLens tilts to 60)"),
     ]
     .into_iter()
     .filter_map(|(on, what)| on.then_some(what))

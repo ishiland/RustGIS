@@ -280,7 +280,37 @@ fn labels_carry_their_field_size_colours_and_place() {
     l.labels.default.field = "upper(street)".into();
     let (st, loss) = styled(l);
     assert_eq!(st.label_config, None);
-    assert_eq!(kinds(&loss)[1], ("label_style", "labels from an expression aren't published, as GeoLens labels from one field"));
+    let by_expression = ("label_style", "labels from an expression aren't published, as GeoLens labels from one field");
+    assert_eq!(kinds(&loss)[1], by_expression);
+
+    // The text's expression is drawn in place of the class's field; the other expressions vary the
+    // field's own label.
+    l.labels.classes.clear();
+    l.labels.default =
+        rustgis_map::symbology::LabelClass { field: "street".into(), ..rustgis_map::symbology::LabelClass::default_for(&l.dataset) };
+    l.labels.default.by.text = Some("upper(street)".into());
+    let (st, loss) = styled(l);
+    assert_eq!((st.label_config, kinds(&loss)), (None, vec![by_expression]));
+    l.labels.default.by =
+        rustgis_map::label_by::LabelBy { text: None, size: Some("9".into()), color: Some("'red'".into()), angle: Some("30".into()) };
+    let (st, loss) = styled(l);
+    assert_eq!(st.label_config.unwrap()["column"], "street");
+    let varied = "not published: sizes from an expression, colours from an expression, angles from an expression";
+    assert_eq!(kinds(&loss), [("label_style", varied)]);
+}
+
+#[test]
+fn a_strokes_own_colour_replaces_the_symbols_opacity() {
+    let (mut m, id) = map_with(LINES, "streets");
+    let l = m.layer_mut(id).unwrap();
+    let base = sym("6b7280", "6b7280", 3.0, 0.0);
+    l.renderer = Renderer::Single(Symbol { stroke: base.stroke.with_alpha(128), ..base });
+    let half = paint(&styled(l).0)["line-opacity"].clone();
+    assert_ne!(half, json!(1));
+    for (color, opacity) in [(Some(rgb("ff0000")), json!(1)), (Some(rgb("ff0000").with_alpha(128)), half.clone()), (None, half.clone())] {
+        l.line_strokes = vec![LineStroke { color, ..Default::default() }];
+        assert_eq!(paint(&styled(l).0)["line-opacity"], opacity, "{color:?}");
+    }
 }
 
 /// The scale denominator that is MapLibre zoom `z`, by GeoLens's publishing constant.
@@ -352,6 +382,42 @@ fn loss_items_are_sent_as_one_line_whatever_the_layer_is_called() {
     for text in items.iter().flat_map(|i| [&i["path"], &i["detail"]]).filter_map(Value::as_str) {
         assert!(!text.chars().any(|c| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')), "{text:?}");
     }
+}
+
+#[test]
+fn a_view_and_its_bookmarks_keep_the_way_they_face_and_their_tilt() {
+    let (mut m, _) = map_with(POLYGONS, "parcels");
+    let planned = |m: &Map| map::plan(m, "k", &|l: &Layer| Shows::Upload(format!("k-l{}", l.id)), &[]);
+    let tilts = |p: &map::MapPlan| p.loss.iter().any(|l| l.path == "settings" && l.detail.contains("tilted past 60"));
+    let flat = rustgis_map::Camera::new(rustgis_geom::Coord::new(0.0, 0.0), 10.0);
+    m.camera = flat;
+    m.bookmarks = vec![rustgis_map::Bookmark::new("Flat", flat)];
+    let p = planned(&m);
+    assert_eq!((&p.entry["view"]["bearing"], &p.entry["view"]["pitch"]), (&json!(0), &json!(0)));
+    let plain = p.entry["bookmarks"][0].clone();
+    assert!(plain.get("bearing").is_none() && plain.get("pitch").is_none(), "{plain}");
+
+    // East up: the 800 pixels up the view are 800 along the ground's width. GeoLens turns the
+    // extent and fits it, so the box that lands on this scale is 800 by 500.
+    (m.camera.bearing, m.camera.pitch) = (-120.5, 45.0);
+    m.bookmarks.push(rustgis_map::Bookmark::new("Turned", rustgis_map::Camera { bearing: 90.0, pitch: 45.0, ..flat }));
+    let p = planned(&m);
+    assert_eq!((&p.entry["view"]["bearing"], &p.entry["view"]["pitch"]), (&json!(-120.5), &json!(45)));
+    let turned = &p.entry["bookmarks"][1];
+    assert_eq!((&turned["bearing"], &turned["pitch"]), (&json!(90), &json!(45)));
+    let width = |b: &Value| b["extent"][2].as_f64().unwrap() - b["extent"][0].as_f64().unwrap();
+    assert!((width(turned) / width(&plain) - 800.0 / 1280.0).abs() < 1e-4, "{turned} beside {plain}");
+    assert!(!tilts(&p), "{:?}", p.loss);
+
+    // GeoLens tilts to 60 degrees and warns past it, which would stop the publish.
+    m.bookmarks[1].camera.pitch = 75.0;
+    let p = planned(&m);
+    assert_eq!(p.entry["bookmarks"][1]["pitch"], json!(60));
+    assert!(tilts(&p), "{:?}", p.loss);
+    (m.camera.pitch, m.bookmarks[1].camera.pitch) = (85.0, 0.0);
+    let p = planned(&m);
+    assert_eq!(p.entry["view"]["pitch"], json!(60));
+    assert!(tilts(&p), "{:?}", p.loss);
 }
 
 /// A map of parcels (in a group), streets and a graphics layer, under two web tile layers.
@@ -796,6 +862,21 @@ fn graduated_bounds_are_written_at_the_precision_of_the_fields_values() {
     // Values with one decimal: the next tenth, also above a bound between two of them.
     l.renderer = graduated("pop", vec![1.5, 2.55, rustgis_map::symbology::OPEN_ABOVE]);
     assert_eq!(breaks(l), json!([1.6, 2.6]));
+
+    // A layer read in place holds only its view's values; others may have more decimals.
+    let dir = super::desktop::Scratch::new().unwrap();
+    let path = dir.0.join("parcels.geojson");
+    std::fs::write(&path, POLYGONS).unwrap();
+    let mut s = crate::Session::new(crate::Project::default());
+    s.run("layer.addData", &json!({"path": path, "stream": true, "name": "parcels"})).unwrap();
+    let id = s.map().layer_by_name("parcels").unwrap().id;
+    let l = s.map_mut().layer_mut(id).unwrap();
+    assert!(l.is_streamed());
+    l.renderer = graduated("density", vec![499.0, 600.0, rustgis_map::symbology::OPEN_ABOVE]);
+    for (ty, bound) in [(FieldType::Double, json!(499.0_f64.next_up())), (FieldType::Integer, json!(500))] {
+        l.dataset.fields.iter_mut().find(|f| f.name == "density").unwrap().ty = ty;
+        assert_eq!(breaks(l)[0], bound, "{ty:?}");
+    }
 }
 
 #[test]
@@ -883,23 +964,37 @@ fn a_see_through_outline_is_said_to_be_drawn_solid() {
     assert_eq!(kinds(&loss), [("symbol_style", "its outline is 50% opaque here and drawn solid in GeoLens, which has no outline opacity")]);
 }
 
+#[test]
+fn a_one_band_style_of_a_colour_raster_is_said_to_be_left_out() {
+    use rustgis_map::{RasterRenderer, Stretch};
+    let (mut m, id) = bands_of(3, "UInt8", rustgis_data::raster::ColorHint::Rgb { alpha: false });
+    let l = m.layer_mut(id).unwrap();
+    let ramp = RasterRenderer::Stretch { band: 2, ramp: Ramp::Viridis, invert: false };
+    for (renderer, said) in [
+        (ramp, vec!["its Stretch renderer of band 3 isn't published: GeoLens draws the raster's own colours"]),
+        (RasterRenderer::Rgb { red: 0, green: 1, blue: 2 }, vec![]),
+    ] {
+        let st = &mut l.raster.as_mut().unwrap().style;
+        let own = matches!(renderer, RasterRenderer::Rgb { .. });
+        (st.renderer, st.stretch) = (renderer, Stretch::MinMax);
+        let mut items = Vec::new();
+        let styled = style::raster(l, &mut Losses { layer: "photo", items: &mut items });
+        assert_eq!(items.iter().map(|i| i.detail.as_str()).collect::<Vec<_>>(), said);
+        assert_eq!(styled.style_config.is_some(), own, "a stretch of one band isn't put on the colours");
+    }
+}
+
 /// A map with a 2 by 2 raster of three bands, each its own value, read from a file of `data_type`.
 fn three_bands(data_type: &str) -> (Map, u32) {
+    bands_of(3, data_type, rustgis_data::raster::ColorHint::Gray)
+}
+
+fn bands_of(n: u8, data_type: &str, color: rustgis_data::raster::ColorHint) -> (Map, u32) {
     let (mut m, _) = map_with(POLYGONS, "parcels");
     let transform = rustgis_data::raster::GeoTransform { origin_x: 0.0, origin_y: 2.0, pixel_width: 1.0, pixel_height: -1.0 };
-    let bands = vec![vec![10.0; 4], vec![20.0; 4], vec![30.0; 4]];
-    let r = rustgis_data::raster::Raster::new(
-        "photo",
-        2,
-        2,
-        bands,
-        transform,
-        rustgis_data::raster::Crs::LonLat,
-        None,
-        rustgis_data::raster::ColorHint::Gray,
-        data_type,
-    )
-    .unwrap();
+    let bands = (1..=n).map(|b| vec![f32::from(b) * 10.0; 4]).collect();
+    let r = rustgis_data::raster::Raster::new("photo", 2, 2, bands, transform, rustgis_data::raster::Crs::LonLat, None, color, data_type)
+        .unwrap();
     let tif = rustgis_data::raster::geotiff::write(&r, 0).unwrap();
     let id = m.add_raster("photo", rustgis_map::RasterLayer::from_bytes(r, "photo.tif", tif));
     (m, id)
