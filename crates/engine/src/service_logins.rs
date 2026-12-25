@@ -386,6 +386,8 @@ pub struct SessionLogins {
     /// Connections logged out this session: their saved login isn't read again until an explicit
     /// `connection.login`.
     logged_out: BTreeSet<String>,
+    /// How often each connection was logged out this session ([`logouts`]).
+    logouts: BTreeMap<String, u64>,
     /// Why a saved login couldn't be read this session (a fixed sentence): the store isn't asked
     /// again, nor is it said again, until an explicit `connection.login`.
     failed: BTreeMap<String, &'static str>,
@@ -415,6 +417,7 @@ impl SessionLogins {
             active: BTreeMap::new(),
             anonymous: false,
             logged_out: BTreeSet::new(),
+            logouts: BTreeMap::new(),
             failed: BTreeMap::new(),
             said: BTreeSet::new(),
             pending: BTreeMap::new(),
@@ -438,6 +441,7 @@ impl SessionLogins {
         copy.active = self.active.iter().filter(|(_, a)| origins.contains(&a.origin)).map(|(id, a)| (id.clone(), a.clone())).collect();
         copy.anonymous = self.anonymous;
         copy.logged_out.clone_from(&self.logged_out);
+        copy.logouts.clone_from(&self.logouts);
         copy.borrowed = Some(refused);
         copy
     }
@@ -606,6 +610,7 @@ pub(crate) fn deactivate(s: &mut Session, c: &Connection, _origin: Option<String
 pub(crate) fn logout(s: &mut Session, c: &Connection) {
     forget(s, c);
     s.web_logins.logged_out.insert(c.id.clone());
+    *s.web_logins.logouts.entry(c.id.clone()).or_default() += 1;
 }
 
 /// Explicit login is the retry boundary for a failed store read or a deliberate logout.
@@ -640,6 +645,12 @@ pub fn logged_in(s: &Session, c: &Connection) -> bool {
 /// ask for an explicit login rather than automatically reloading its saved credential.
 pub fn logged_out(s: &Session, c: &Connection) -> bool {
     s.web_logins.logged_out.contains(&c.id)
+}
+
+/// How often the connection `id` was logged out this session, by a command, a script or anything
+/// else: a login tested before the last time isn't to be used after it.
+pub fn logouts(s: &Session, id: &str) -> u64 {
+    s.web_logins.logouts.get(id).copied().unwrap_or_default()
 }
 
 /// A plain address at the origin of a logged-in service connection, bound to that login. Anything

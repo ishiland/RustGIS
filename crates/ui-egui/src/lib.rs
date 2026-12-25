@@ -5388,12 +5388,6 @@ impl RustGisApp {
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
         let started = self.holds.start();
         let out = panes::without_drag_previews(self, !matches!(id, "edit.undo" | "edit.redo"), |app| app.run_inner(id, params));
-        // Wherever the user logs out, an open connection form gives up the login it tested.
-        if id == "connection.logout"
-            && let Some(connection) = out.as_ref().ok().and_then(|v| v["id"].as_str())
-        {
-            connectionui::logged_out(self, connection);
-        }
         if let Some(text) = self.holds.finish(started, || i18n::fmt_raw("command {id}", &[("id", id)])) {
             self.say_hold(&text);
         }

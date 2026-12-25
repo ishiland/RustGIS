@@ -110,6 +110,7 @@ pub struct Generating {
 /// holds a secret this has no Debug.
 struct Passed {
     opened: u64,
+    logouts: u64,
     form: Value,
     /// The parameters `connection.login` takes for it.
     login: Value,
@@ -119,6 +120,8 @@ struct Passed {
 /// temporary login, including when a late download still owns the detached result slot.
 pub struct TestContext {
     opened: u64,
+    /// The connection's [`logouts`] as the Test started.
+    logouts: u64,
     form: Value,
     /// Capture the displayed translation so a language change cannot orphan this Test's status.
     status: &'static str,
@@ -1115,6 +1118,7 @@ pub fn start_test(app: &mut RustGisApp) {
     let status = tl!("Testing…");
     let context = TestContext {
         opened: app.session.opened,
+        logouts: logouts(app),
         form: definition(&app.ui.connection),
         status,
         url: url.clone(),
@@ -1220,7 +1224,8 @@ fn moved(at: &str, asked: &str, bytes: &[u8], next: &str) -> Option<Moved> {
 /// service or the login. A redirect of its own may still have led to the right one.
 fn misplaced(context: &TestContext, given: &Result<(bool, String), Failure>) -> bool {
     context.moved.as_ref().is_some_and(|moved| match given {
-        Ok((_, at)) => bare(at) != moved.list,
+        // The same address can be written with a default port, a capital in its host or a last slash.
+        Ok((_, at)) => bare(&rustgis_engine::data::ogc::json_url(at)).trim_end_matches('/') != moved.list.trim_end_matches('/'),
         Err(failure) => failure.status().is_some(),
     })
 }
@@ -1426,22 +1431,15 @@ fn poll_requests(app: &mut RustGisApp) {
 /// answer read `at` an address got it: the transport leaves the login's binding on that address
 /// only when no redirect led to another origin.
 fn test_passed(app: &mut RustGisApp, context: TestContext, said: String, at: &str) {
-    let TestContext { opened, form, typed, .. } = context;
-    app.ui.connection.passed = typed.filter(|_| login_address::is_wrapper(at)).map(|login| Passed { opened, form, login });
+    let TestContext { opened, logouts, form, typed, .. } = context;
+    app.ui.connection.passed = typed.filter(|_| login_address::is_wrapper(at)).map(|login| Passed { opened, logouts, form, login });
     app.dialogs.info = Some(said);
 }
 
-/// After a logout of `connection`, wherever it was asked for: Save on an open form must not log
-/// it in again with a login tested before, or by a Test still under way.
-pub(crate) fn logged_out(app: &mut RustGisApp, connection: &str) {
-    let st = &mut app.ui.connection;
-    if st.id.as_deref() != Some(connection) {
-        return;
-    }
-    st.passed = None;
-    if st.test.take().is_some() {
-        app.dialogs.info = None;
-    }
+/// How often the open form's connection was logged out: Save must not log it in again with a login
+/// tested before a logout, or by a Test still under way.
+fn logouts(app: &RustGisApp) -> u64 {
+    app.ui.connection.id.as_deref().map_or(0, |id| web::logouts(&app.session, id))
 }
 
 pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
@@ -1459,15 +1457,16 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
         }
         return;
     }
-    let stale = app
-        .ui
-        .connection
-        .test
-        .as_ref()
-        .is_some_and(|(_, _, context)| context.opened != app.session.opened || context.form != definition(&app.ui.connection));
-    if stale {
+    // A logout leaves no login behind here either.
+    let now = logouts(app);
+    app.ui.connection.passed.take_if(|p| p.logouts != now);
+    let stale = |c: &TestContext| c.opened != app.session.opened || c.logouts != now || c.form != definition(&app.ui.connection);
+    if let Some(status) = app.ui.connection.test.as_ref().filter(|(_, _, c)| stale(c)).map(|(_, _, c)| c.status) {
         app.ui.connection.test = None;
-        app.dialogs.info = None;
+        // What the form's own Log Out said stays.
+        if app.dialogs.info.as_deref() == Some(status) {
+            app.dialogs.info = None;
+        }
         app.dialogs.error = None;
         return;
     }
@@ -1649,7 +1648,7 @@ fn clear_tested(st: &mut State) {
 /// is typed over it, and it isn't to be remembered, which takes a typed login.
 fn login_passed(app: &RustGisApp) -> bool {
     let st = &app.ui.connection;
-    let same = |p: &Passed| p.opened == app.session.opened && p.form == definition(st);
+    let same = |p: &Passed| p.opened == app.session.opened && p.logouts == logouts(app) && p.form == definition(st);
     !st.remember && !typed_secrets(st) && st.passed.as_ref().is_some_and(same)
 }
 
@@ -3583,6 +3582,15 @@ mod tests {
                 false,
             ),
             ("http://landing-test.example/api", "https://landing-test.example/api", "https://landing-test.example/collections", true),
+            // The right address, as a server may write it in a redirect.
+            (
+                "http://landing-test.example/api",
+                "https://landing-test.example:443/api",
+                "https://landing-test.example:443/collections",
+                true,
+            ),
+            ("http://landing-test.example/api", "https://Landing-Test.example/api", "https://Landing-Test.example/collections", true),
+            ("http://landing-test.example/api", "https://landing-test.example/api", "https://landing-test.example/collections/", true),
         ] {
             cache::set_fetcher_with_origin(move |url, _, done, _| {
                 let linked = logins::inner(cache::split_download_limit(&url).0).contains("/collections");
@@ -3610,7 +3618,9 @@ mod tests {
     fn a_logout_from_anywhere_ends_the_login_the_open_form_tested() {
         let _turn = crate::fetching::turn();
         landing_service(Ok(r#"{"collections":[]}"#), "/api/collections");
-        for (finished, own) in [(true, true), (false, true), (true, false)] {
+        for (finished, own, script) in
+            [(true, true, false), (false, true, false), (true, true, true), (false, true, true), (true, false, false), (true, false, true)]
+        {
             let mut app = RustGisApp::with_sample();
             typed_form(&mut app, "ogcapi", "header", "RGSYNTH_first_login");
             save(&mut app).unwrap();
@@ -3623,12 +3633,25 @@ mod tests {
             if finished {
                 finish_test(&mut app);
             }
-            // As Data Sources' own Log Out does.
-            app.run("connection.logout", json!({"id": if own { json!(c.name) } else { other }})).unwrap();
-            assert_eq!(app.dialogs.info.is_some(), finished, "a test it ended says no more that it runs");
-            finish_test(&mut app);
-            assert_eq!(save(&mut app).is_ok(), !own, "{finished} {own}");
-            assert_eq!(web::logged_in(&app.session, &c), !own, "{finished} {own}");
+            // As Data Sources' own Log Out does, or a script.
+            let params = json!({"id": if own { json!(c.name) } else { other }});
+            if script {
+                app.run("script.run", json!({"script": format!("connection.logout {params}")})).unwrap();
+            } else {
+                app.run("connection.logout", params).unwrap();
+                // The form's own Log Out says so.
+                app.dialogs.info = Some("Logged out.".into());
+            }
+            assert_eq!(web::logged_in(&app.session, &c), !own);
+            // Save can come before the next poll.
+            if !finished {
+                finish_test(&mut app);
+            }
+            assert_eq!(app.dialogs.info.is_some(), finished || !script, "a test it ended says nothing more");
+            assert_eq!(save(&mut app).is_ok(), !own, "{finished} {own} {script}");
+            assert_eq!(web::logged_in(&app.session, &c), !own, "{finished} {own} {script}");
+            poll(&mut app, &egui::Context::default());
+            assert!(app.ui.connection.passed.is_none(), "{finished} {own} {script}");
         }
     }
 
@@ -3900,6 +3923,7 @@ mod tests {
             open_new(&mut app, "wmts").unwrap();
             let context = TestContext {
                 opened: app.session.opened,
+                logouts: 0,
                 form: definition(&app.ui.connection),
                 status,
                 url: String::new(),
