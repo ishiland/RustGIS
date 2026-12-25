@@ -2482,6 +2482,11 @@ pub fn download_detailed_with_origin(url: &str, max: usize, done: DoneFetchedDet
     download_fetched_reaching(url, max, DOWNLOAD_TIMEOUT, &[], Reaching::Any, done);
 }
 
+/// [`download_detailed_with_origin`], giving up after `timeout` natively.
+pub fn download_detailed_within_with_origin(url: &str, max: usize, timeout: std::time::Duration, done: DoneFetchedDetailed) {
+    download_fetched_reaching(url, max, timeout, &[], Reaching::Any, done);
+}
+
 /// Like [`download_within`], preserving the final post-redirect [`crate::address::Origin`] and
 /// observed network reach alongside the bytes.
 pub fn download_within_with_origin(url: &str, max: usize, timeout: std::time::Duration, done: FetchedDone) {
@@ -3031,13 +3036,16 @@ pub fn prepare_get(url: &str) -> Result<crate::s3::Prepared, String> {
 }
 
 /// Fetches one uncached test tile with the tile byte limit and browser stall timeout.
-/// The address can be local when entered by the user, like other connection tests.
-pub fn fetch_tile_sample(url: &str, done: Done) {
+/// The address can be local when entered by the user, like other connection tests. Its final
+/// address after redirects comes with the bytes.
+pub fn fetch_tile_sample(url: &str, done: FetchedDone) {
     if let Err(e) = crate::address::check_reach(url, ceiling_for(url)) {
         done(Err(e));
         return;
     }
-    fetch_bytes(format!("{TILE_SAMPLE}{url}"), done, &[404]);
+    let sample = format!("{TILE_SAMPLE}{url}");
+    let ceiling = ceiling_for(&sample);
+    fetch_reached(sample, ceiling, done, &[404]);
 }
 
 /// Fetches an address's bytes, uncached (through the browser's fetcher, or the worker threads).
@@ -6620,7 +6628,13 @@ mod tests {
         download_public_limited(url, 1024, answered());
         download_limited(url, 1024, answered());
         download(url, answered());
-        fetch_tile_sample(url, answered());
+        let tx = tx.clone();
+        fetch_tile_sample(
+            url,
+            Box::new(move |_| {
+                let _ = tx.send(());
+            }),
+        );
         for _ in 0..4 {
             rx.recv_timeout(std::time::Duration::from_secs(30)).unwrap();
         }
