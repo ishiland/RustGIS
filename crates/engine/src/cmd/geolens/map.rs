@@ -18,8 +18,6 @@ const MAX_NAME: usize = 255;
 const MAX_TITLE: usize = 500;
 /// Most layers one map takes.
 pub(super) const MAX_MAP_LAYERS: usize = 200;
-/// Most field titles one dataset takes.
-const MAX_ATTRIBUTES: usize = 500;
 /// Most bookmarks one map takes.
 const MAX_BOOKMARKS: usize = 100;
 /// The view a bookmark's extent is taken from, in logical pixels.
@@ -301,20 +299,9 @@ fn layer_entry(m: &Map, l: &Layer, shows: Shows, popups: bool, uploads: &mut Vec
     let key = layer_key(l.id, &shows);
     let dataset = match shows {
         Shows::Upload(k) => {
-            let mut attributes: Vec<Value> = l
-                .dataset
-                .fields
-                .iter()
-                .filter_map(|f| f.alias.as_deref().map(str::trim).filter(|a| !a.is_empty() && *a != f.name).map(|a| (f, a)))
-                .map(|(f, a)| json!({"source_name": f.name, "title": clip(a, MAX_TITLE, &f.name)}))
-                .collect();
-            let past = attributes.len().saturating_sub(MAX_ATTRIBUTES);
-            if past > 0 {
-                attributes.truncate(MAX_ATTRIBUTES);
-                let why = format!(
-                    "{past} field alias(es) aren't published, so GeoLens shows those fields' names: it takes {MAX_ATTRIBUTES} for a dataset"
-                );
-                losses.add("fields", LossKind::SymbolStyle, why);
+            let (attributes, left) = super::desktop::titles(&l.dataset.fields);
+            if let Some(left) = left {
+                losses.add("fields", LossKind::SymbolStyle, left);
             }
             uploads.push(Upload { key: k.clone(), title: clip(&l.name, MAX_TITLE, "Layer"), raster, attributes });
             json!({"dataset_key": k})
