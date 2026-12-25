@@ -1174,23 +1174,27 @@ fn test_linked(app: &mut RustGisApp, next: &str, connected: String, context: Tes
         );
     });
     app.dialogs.info = Some(context.status.into());
-    app.ui.connection.test = Some((Value::Null, slot, TestContext { url, connected, withheld, ..context }));
+    // Nothing says that a login the list never got is right: Save doesn't take it.
+    let typed = context.typed.filter(|_| !withheld);
+    app.ui.connection.test = Some((Value::Null, slot, TestContext { url, connected, withheld, typed, ..context }));
 }
 
 /// Whether a linked document is a list an OGC API links to: collections, tile sets or one tile
 /// set, which links to its tiles as `item`. A sign-in page or an error may come with status 200 too.
 fn is_list(bytes: &[u8]) -> bool {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
-    let tiles = |v: &Value| v["links"].as_array().is_some_and(|links| links.iter().any(|l| l["rel"] == "item"));
+    let item = |rel: &Value| rel.as_str().is_some_and(|rel| rel == "item" || rel.ends_with("/item"));
+    let tiles = |v: &Value| v["links"].as_array().is_some_and(|links| links.iter().any(|l| item(&l["rel"])));
     serde_json::from_slice::<Value>(bytes).is_ok_and(|v| v["collections"].is_array() || v["tilesets"].is_array() || tiles(&v))
 }
 
 /// Where the document read `at` an address after redirects was, when its collections link leads
 /// elsewhere from there than `next`, as RustGIS resolves it from the address typed.
+/// A login the server repeats in it is masked first: cut at its query, half of one would stay.
 fn moved(at: &str, bytes: &[u8], next: &str) -> Option<String> {
     let bare = |url: &str| logins::inner(url).split(['?', '#']).next().unwrap_or_default().to_string();
     let there = rustgis_engine::data::ogc::parse(at, bytes).ok()?.collections_url?;
-    (bare(&there) != bare(next)).then(|| rustgis_engine::sources::address_in_message(&bare(at)))
+    (bare(&there) != bare(next)).then(|| rustgis_engine::sources::address_in_message(&bare(&logins::scrub(at))))
 }
 
 /// Why the linked document wasn't given: a refused login by name, anything else beside what the
@@ -1451,10 +1455,10 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
         // Any answer from the wrong address says nothing of the service or the login.
         Ok(TestAnswer::Linked(given)) if context.moved.is_some() && given.as_ref().map_or_else(|f| f.status().is_some(), |_| true) => {
             let address = context.moved.as_deref().unwrap_or_default();
-            app.dialogs.error = Some(i18n::fmt(
+            app.dialogs.error = Some(logins::scrub(&i18n::fmt(
                 "{connected}, but its list of layers isn't found from this address, which redirects to {address}. Use that address instead.",
                 &[("connected", &context.connected), ("address", address)],
-            ));
+            )));
         }
         Ok(TestAnswer::Linked(Ok(false))) => {
             app.dialogs.error = Some(i18n::fmt(
@@ -1462,7 +1466,11 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
                 &[("connected", &context.connected)],
             ));
         }
-        Ok(TestAnswer::Linked(Err(failure))) => app.dialogs.error = Some(logins::scrub(&linked_failure(&context, &failure))),
+        Ok(TestAnswer::Linked(Err(mut failure))) => {
+            // The server wrote this address, and the message cuts it at its query (see `moved`).
+            failure.url = logins::scrub(&failure.url);
+            app.dialogs.error = Some(logins::scrub(&linked_failure(&context, &failure)));
+        }
         Ok(TestAnswer::Tile(sample, outcome)) => {
             let zoom = sample.zoom.to_string();
             match outcome {
@@ -2246,7 +2254,10 @@ pub fn dialog(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
         });
     }
     if logout && let Some(id) = app.ui.connection.id.clone() {
+        // A Test under way would log Save in again.
+        app.ui.connection.test = None;
         app.ui.connection.passed = None;
+        app.dialogs.info = None;
         match app.run("connection.logout", json!({"id":id})) {
             Ok(_) => app.dialogs.info = Some(tl!("Logged out. Log in explicitly to use this connection again.").into()),
             Err(e) => app.dialogs.error = Some(translated(&e)),
@@ -3201,6 +3212,11 @@ mod tests {
             (Ok(r#"{"tilesets":[]}"#), own, None),
             (Ok(r#"{"error":"login required","links":[]}"#), own, Some("something other than its list of layers")),
             (Ok(r#"{"links":[{"rel":"item","href":"/tiles/{tileMatrix}/{tileRow}/{tileCol}"}]}"#), own, None),
+            (
+                Ok(r#"{"links":[{"rel":"http://www.opengis.net/def/rel/ogc/1.0/item","href":"/tiles/{tileMatrix}/{tileRow}/{tileCol}"}]}"#),
+                own,
+                None,
+            ),
             (Err("larger than 8388608 bytes"), own, Some("is too long for this test to check")),
             (Err("999999999 bytes is too large"), own, Some("is too long for this test to check")),
             // A list at another origin is asked without the login, so its refusal isn't the login's.
@@ -3454,6 +3470,65 @@ mod tests {
                 assert_eq!(given(&mut app), "RGSYNTH_first_login", "{auth} {scheme}");
             }
         }
+    }
+
+    #[test]
+    fn a_login_the_list_never_got_does_not_replace_the_one_a_connection_has() {
+        let _turn = crate::fetching::turn();
+        landing_service(Ok(r#"{"collections":[]}"#), "https://other-landing-test.example/collections");
+        let mut app = RustGisApp::with_sample();
+        typed_form(&mut app, "ogcapi", "header", RIGHT);
+        save(&mut app).unwrap();
+        let c = app.session.connections.connections[0].clone();
+        open_edit(&mut app, &c.id).unwrap();
+        type_login(&mut app.ui.connection, "RGSYNTH_wrong_login");
+        start_test(&mut app);
+        finish_test(&mut app);
+        assert_eq!(app.dialogs.error, None);
+        assert!(save(&mut app).unwrap_err().contains("cleared the login"));
+        assert_eq!(web::known_secret(&mut app.session, &c).unwrap().expose(), RIGHT);
+    }
+
+    #[test]
+    fn a_login_the_server_repeats_is_masked_in_all_a_test_says() {
+        use rustgis_engine::render::rustgis_tiles::address::Origin;
+        let _turn = crate::fetching::turn();
+        for key in [RIGHT, "RGSYNTH_first?second"] {
+            for (at, href, list, says) in [
+                ("https://landing-test.example/deep/KEY/api/", "collections", Err("HTTP 404"), "redirects to"),
+                ("https://other-landing-test.example/deep/KEY/api/", "collections", Err("HTTP 404"), "redirects to"),
+                ("https://landing-test.example/api", "/KEY/collections", Ok(r#"{"collections":[]}"#), "Connected to"),
+                ("https://landing-test.example/api", "/KEY/collections", Ok("KEY"), "something other than"),
+                ("https://landing-test.example/api", "/KEY/collections", Err("HTTP 404"), "couldn't be read"),
+                ("https://landing-test.example/api", "/KEY/collections", Err("KEY was not expected"), "couldn't be read"),
+            ] {
+                let with_key = move |text: &str| text.replace("KEY", key);
+                cache::set_fetcher_with_origin(move |url, _, done, _| {
+                    let clean = logins::inner(cache::split_download_limit(&url).0).to_string();
+                    let landing = clean.split('?').next().is_some_and(|path| path.ends_with("/api"));
+                    let (at, body) = if landing {
+                        let body =
+                            json!({"title":with_key("Town KEY"),"links":[{"rel":"data","type":"application/json","href":with_key(href)}]});
+                        (with_key(at), Ok(body.to_string()))
+                    } else {
+                        (clean, list.map(with_key).map_err(with_key))
+                    };
+                    done(body.map(|body| cache::Fetched {
+                        validators: Default::default(),
+                        bytes: body.into_bytes(),
+                        origin: Origin::named(&at),
+                    }));
+                });
+                let mut app = RustGisApp::with_sample();
+                typed_form(&mut app, "ogcapi", "header", key);
+                start_test(&mut app);
+                finish_test(&mut app);
+                let said = app.dialogs.error.clone().or(app.dialogs.info.clone()).unwrap_or_default();
+                assert!(said.contains(says), "{says}: {said}");
+                assert!(!said.contains("RGSYNTH") && !said.contains("second"), "{said}");
+            }
+        }
+        cache::clear_fetcher();
     }
 
     #[test]

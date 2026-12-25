@@ -179,7 +179,7 @@ fn another_method_picked_after_a_test_still_asks_for_a_login() {
 #[test]
 fn a_saved_connection_takes_the_login_that_passed_unless_its_form_was_touched_since() {
     use rustgis_engine::service_logins as web;
-    for touched in ["", "typed and taken back", "logged out"] {
+    for touched in ["", "typed and taken back", "logged out", "logged out meanwhile"] {
         let (address, _requests, release, server) = probe_server();
         let mut h = session_ui();
         let made =
@@ -192,12 +192,25 @@ fn a_saved_connection_takes_the_login_that_passed_unless_its_form_was_touched_si
         h.get_by_label("Send the login over unencrypted http://").click();
         settle(&mut h);
         h.get_by_role_and_label(Role::Button, "Test").click();
+        settle(&mut h);
+        let meanwhile = touched == "logged out meanwhile";
+        if meanwhile {
+            assert!(h.state().ui.connection.test.is_some());
+            h.get_by_role_and_label(Role::Button, "Log Out").click();
+            settle(&mut h);
+        }
         release.send(()).unwrap();
         settle(&mut h);
         finish_probe(&mut h);
         server.join().unwrap();
         settle(&mut h);
-        assert!(h.state().dialogs.info.as_deref().is_some_and(|i| i.contains("1 layers")), "{:?}", h.state().dialogs.error);
+        let says = if meanwhile { "Logged out." } else { "1 layers" };
+        assert!(
+            h.state().dialogs.info.as_deref().is_some_and(|i| i.contains(says)),
+            "{:?} {:?}",
+            h.state().dialogs.info,
+            h.state().dialogs.error
+        );
         assert_redacted(&h);
         match touched {
             "typed and taken back" => {
@@ -220,7 +233,7 @@ fn a_saved_connection_takes_the_login_that_passed_unless_its_form_was_touched_si
             assert_eq!(kept.as_deref(), Ok("web-widget-secret-sentinel"));
         } else {
             assert!(h.state().dialogs.error.as_deref().is_some_and(|e| e.contains("cleared the login")), "{touched}");
-            assert_eq!(kept.ok().as_deref(), (touched != "logged out").then_some("existing-saved-login"), "{touched}");
+            assert_eq!(kept.ok().as_deref(), (!touched.starts_with("logged out")).then_some("existing-saved-login"), "{touched}");
         }
         assert!(!h.state().session.log.entries().any(|e| e.params.to_string().contains("web-widget-secret-sentinel")));
         assert_redacted(&h);
