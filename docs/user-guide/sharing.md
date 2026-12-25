@@ -312,6 +312,11 @@ tag is sent once, and control characters are sent as spaces (line breaks in the 
 kept), without a notice. In a command, give them as `"description"` and `"tags"`; tags are
 comma-separated text or a list, and a list entry that holds a comma is refused.
 
+A field's alias goes with every publish as the field's title in GeoLens and replaces the title it has
+there, including one edited in GeoLens, with no warning. A field without an alias keeps its title. An
+alias removed in RustGIS therefore stays in GeoLens until you change it there. GeoLens takes 500
+titles for a dataset; Analyze and Publish say how many aliases are left out past that.
+
 It needs a saved OGC API connection to the server's `/api` address (`https://gis.example.org/api`),
 its login an API key with the `publish` scope in the `X-Api-Key` header:
 

@@ -1746,3 +1746,49 @@ fn geolens_publish_counts_job_warnings_without_a_message() {
     assert!(said.iter().any(|t| t.ends_with(": job warning 0")), "{said:?}");
     assert!(said.iter().any(|t| t.ends_with(": 2 more warning(s) without a message")), "{said:?}");
 }
+
+/// GeoLens shows a field's alias as the field's title. A field without one keeps the title it has
+/// there, so nothing is sent for it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn geolens_publish_sends_field_aliases_and_says_how_many_it_leaves_out() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("aliases");
+    let (mut s, c) = session(&server, &d);
+    let project = d.0.join("aliases.rgis");
+    let publish = |s: &mut Session, layer: &str| -> Vec<String> {
+        let mark = s.notice_mark();
+        for command in ["share.analyzeGeoLens", "share.publishGeoLens"] {
+            s.run(command, &json!({"connection": c, "layer": layer})).unwrap();
+            s.run("project.save", &json!({"path": project})).unwrap();
+        }
+        s.notices_since(mark).iter().filter(|n| n.text.contains("field alias")).map(|n| n.text.clone()).collect()
+    };
+    let named = |s: &mut Session, layer: &str, alias: &dyn Fn(usize) -> Option<String>| {
+        let layer = s.map_mut().layers.iter_mut().find(|l| l.name == layer).unwrap();
+        for (i, f) in layer.dataset.fields.iter_mut().enumerate() {
+            f.alias = alias(i);
+        }
+    };
+    named(&mut s, "pontos", &|i| (i == 0).then(|| " Number of\nsites ".into()));
+    assert_eq!(publish(&mut s, "pontos"), Vec::<String>::new());
+    assert_eq!(server.applied()[0]["datasets"][0]["attributes"], json!([{"source_name": "n", "title": "Number of sites"}]));
+    for none in [None, Some("n".to_string()), Some("  ".into())] {
+        named(&mut s, "pontos", &|i| none.clone().filter(|_| i == 0));
+        server.forget();
+        publish(&mut s, "pontos");
+        assert!(server.applied()[0]["datasets"][0].get("attributes").is_none(), "{none:?}: {:?}", server.applied());
+    }
+
+    let wide = d.0.join("wide.geojson");
+    let properties: serde_json::Map<String, Value> = (0..502).map(|n| (format!("f{n:03}"), json!(n))).collect();
+    let feature = json!({"type": "Feature", "properties": properties, "geometry": {"type": "Point", "coordinates": [1, 1]}});
+    std::fs::write(&wide, json!({"type": "FeatureCollection", "features": [feature]}).to_string()).unwrap();
+    s.run("layer.addData", &json!({"path": wide})).unwrap();
+    named(&mut s, "wide", &|i| Some(format!("Field {i}")));
+    server.forget();
+    let left = "wide: 2 field alias(es) aren't published, so GeoLens shows those fields' names: it takes 500 for a dataset";
+    assert_eq!(publish(&mut s, "wide"), [left, left], "Analyze says it, then Publish");
+    assert_eq!(server.applied()[0]["datasets"][0]["attributes"].as_array().unwrap().len(), 500);
+}

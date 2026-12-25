@@ -548,6 +548,29 @@ mod desktop {
         })
     }
 
+    /// The most fields of a dataset GeoLens takes titles for.
+    const MAX_TITLED: usize = 500;
+    /// The most characters of a title GeoLens takes.
+    const MAX_TITLE: usize = 500;
+
+    /// The aliases of `fields` as the manifest's `attributes`, the titles GeoLens shows for them, and
+    /// what to say when it doesn't take them all.
+    pub(super) fn titles(fields: &[rustgis_data::Field]) -> (Vec<Value>, Option<String>) {
+        let mut titles: Vec<Value> = fields
+            .iter()
+            .filter_map(|f| {
+                let alias: String = f.alias.as_deref()?.trim().chars().map(on_one_line).take(MAX_TITLE).collect();
+                (!alias.is_empty() && alias != f.name).then(|| json!({"source_name": f.name, "title": alias}))
+            })
+            .collect();
+        let past = titles.len().saturating_sub(MAX_TITLED);
+        titles.truncate(MAX_TITLED);
+        let left = (past > 0).then(|| {
+            format!("{past} field alias(es) aren't published, so GeoLens shows those fields' names: it takes {MAX_TITLED} for a dataset")
+        });
+        (titles, left)
+    }
+
     pub(super) fn analyze_work(s: &Session, p: &Value) -> Result<Work, String> {
         let as_new = flag(p, "asNew")?;
         let mut plan = plan(s, p, as_new)?;
@@ -582,6 +605,7 @@ mod desktop {
             let fields: Vec<Value> =
                 plan.layer.dataset.fields.iter().map(|f| json!({"name": f.name, "type": f.ty.label(), "alias": f.alias})).collect();
             notes.push(format!("{layer}: fields hidden in the attribute table are published too"));
+            notes.extend(titles(&plan.layer.dataset.fields).1.map(|left| Note::plain(format!("{layer}: {left}"))));
             if exported.features == 0 {
                 notes.push(Note::plain(format!("{layer} has no features with a shape to publish (publish.empty)")));
             }
@@ -1202,6 +1226,10 @@ mod desktop {
             if !tagged.is_empty() {
                 entry["metadata"] = json!({"tags": tagged});
             }
+            let (titled, untitled) = titles(&plan.layer.dataset.fields);
+            if !titled.is_empty() {
+                entry["attributes"] = json!(titled);
+            }
             let manifest = |dry_run: bool| {
                 json!({
                     "manifest_version": "2",
@@ -1214,6 +1242,7 @@ mod desktop {
             };
             let apply_url = logins::inherit(&plan.bound, &format!("{server}/ingest/manifest/apply"));
             let mut notes = exported.notes;
+            notes.extend(untitled.map(|left| Note::plain(format!("{layer}: {left}"))));
             let dry = match cache::post_named_blocking(&apply_url, cache::Body::Json(&manifest(true)), WAIT)
                 .and_then(|a| entry_for(&a.bytes, &remote.dataset_key, true))
             {
