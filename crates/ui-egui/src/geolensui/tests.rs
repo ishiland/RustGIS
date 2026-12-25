@@ -1889,3 +1889,86 @@ fn too_long_a_description_or_tag_is_refused_beside_its_field() {
     click(&mut h, "Accept and Publish");
     assert_eq!(server.applied()[0]["datasets"][0]["description"], "Large cities");
 }
+
+/// What the pane shows of its last runs, as one text.
+fn shown(h: &Harness<'static, RustGisApp>) -> String {
+    let st = &h.state().ui.geolens;
+    let mut said: Vec<String> = st.report.iter().flat_map(|(_, r)| r.rows.iter().map(|r| r.text.clone())).collect();
+    match &st.outcome {
+        Some((_, super::Outcome::Refused { text, .. } | super::Outcome::Unconfirmed(text))) => said.push(text.clone()),
+        Some((_, super::Outcome::Stopped { warnings: rows, .. } | super::Outcome::Done { rows, .. })) => {
+            said.extend(rows.iter().map(|r| r.text.clone()));
+        }
+        None => {}
+    }
+    said.join("\n")
+}
+
+/// Nothing in `text` is a command or a parameter of one.
+fn assert_words(text: &str) {
+    for script in ["share.", "connection.login", "\"asNew\"", "\"item\"", "\"update\"", "\"accept\"", "(publish.update)", "(publish.login)"]
+    {
+        assert!(!text.contains(script), "{script}: {text}");
+    }
+}
+
+/// The engine's messages name commands and parameters for scripts; the pane says its own buttons.
+#[test]
+fn the_pane_names_its_buttons_and_no_command() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = analyzed(&server, &dir.path().join("p.rgis"));
+    server.state.lock().unwrap().refusal = Some(("A050", "The key is already in use."));
+    click(&mut h, "Publish");
+    let said = shown(&h);
+    assert_words(&said);
+    assert!(said.ends_with("The dataset key belongs to someone else's dataset: publish as new"), "{said}");
+    server.state.lock().unwrap().refusal = None;
+    click(&mut h, "Publish");
+
+    // Last published from another project: Publish says so in a line, and Analyze before it.
+    let elsewhere = |h: &mut Harness<'static, RustGisApp>| {
+        for i in &mut h.state_mut().session.project.shared {
+            i.remote.as_mut().unwrap().project = "/elsewhere/other.rgis".into();
+        }
+    };
+    elsewhere(&mut h);
+    h.state_mut().ui.geolens.report = None;
+    h.run_steps(2);
+    click(&mut h, "Publish");
+    assert_eq!(shown(&h), "This layer was last published to its dataset from /elsewhere/other.rgis, so nothing was sent.");
+    assert!(h.query_by_label("Update It…").is_some());
+    click(&mut h, "Analyze");
+    let said = shown(&h);
+    assert_words(&said);
+    assert!(said.contains("Publish asks before it updates that dataset from this project, and Publish as New makes another one"), "{said}");
+
+    // Its item is for a layer of another name, or for a map that is gone.
+    let source = |h: &mut Harness<'static, RustGisApp>, name: &str, map: &str| {
+        let i = &mut h.state_mut().session.project.shared[0];
+        i.source = name.into();
+        i.remote.as_mut().unwrap().map = map.into();
+        h.run_steps(2);
+    };
+    source(&mut h, "Towns", "Gone");
+    click(&mut h, "Analyze");
+    let said = shown(&h);
+    assert_words(&said);
+    assert!(said.contains("give this layer the item's name and choose Update Existing Dataset"), "{said}");
+    h.state_mut().session.project.shared.truncate(1);
+    source(&mut h, "Cities", "Gone");
+    click(&mut h, "Analyze");
+    let said = shown(&h);
+    assert_words(&said);
+    assert!(said.ends_with("choose Update Existing Dataset where the pane offers it, or Publish as New"), "{said}");
+    let shared = &mut h.state_mut().session.project.shared;
+    let mut twin = shared[0].clone();
+    twin.id += 1;
+    shared.push(twin);
+    h.run_steps(2);
+    click(&mut h, "Analyze");
+    let said = shown(&h);
+    assert_words(&said);
+    assert!(said.ends_with(". Choose Publish as New to give this layer a dataset of its own"), "{said}");
+}

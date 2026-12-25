@@ -182,6 +182,8 @@ enum Outcome {
     },
     Unconfirmed(String),
     Refused {
+        /// The command refused.
+        command: &'static str,
         text: String,
         save: bool,
         /// Whether the project had unsaved changes then: saving them answers `save`.
@@ -404,7 +406,8 @@ pub(crate) fn landed(app: &mut RustGisApp, command: &str, done: &Result<Value, S
         }
         (ANALYZE, Err(e)) => {
             st.report = None;
-            st.outcome = Some((key, refused(e, unsaved, None)));
+            let out = refused(ANALYZE, e, unsaved, &key);
+            st.outcome = Some((key, out));
         }
         (_, Ok(answer)) => {
             // The notice that says where it went repeats the link the pane shows.
@@ -416,8 +419,8 @@ pub(crate) fn landed(app: &mut RustGisApp, command: &str, done: &Result<Value, S
         }
         (_, Err(e)) => {
             let out = match e.strip_prefix("(publish.unconfirmed) ") {
-                Some(why) => Outcome::Unconfirmed(why.to_string()),
-                None => stopped(e, sent).unwrap_or_else(|| refused(e, unsaved, key.other_project.as_deref())),
+                Some(why) => Outcome::Unconfirmed(in_words(why)),
+                None => stopped(e, sent).unwrap_or_else(|| refused(PUBLISH, e, unsaved, &key)),
             };
             let asks = matches!(out, Outcome::Stopped { .. });
             st.outcome = Some((key, out));
@@ -439,7 +442,7 @@ fn shows_outcome(app: &RustGisApp) -> bool {
 fn row(n: &rustgis_engine::Notice) -> Row {
     match n.loss() {
         Some(code) => Row { code: Some(code.spec().id.to_string()), text: n.text.clone(), fix: Some(code.spec().action), error: false },
-        None => coded(n.text.clone(), n.error),
+        None => coded(in_words(&n.text), n.error),
     }
 }
 
@@ -483,15 +486,69 @@ fn unsaved(app: &RustGisApp) -> bool {
 
 /// A refusal: its text, and whether saving the project, publishing as new or a yes to updating
 /// is its way out.
-fn refused(e: &str, unsaved: bool, other_project: Option<&str>) -> Outcome {
-    let update = other_project.filter(|_| e.starts_with("(publish.update) ")).map(str::to_owned);
+fn refused(command: &'static str, e: &str, unsaved: bool, key: &Key) -> Outcome {
+    let update = key.other_project.clone().filter(|_| command == PUBLISH && e.starts_with("(publish.update) "));
+    let text = match &update {
+        Some(from) => i18n::fmt("This layer was last published to its dataset from {project}, so nothing was sent.", &[("project", from)]),
+        None => in_words(e),
+    };
     Outcome::Refused {
-        text: e.to_string(),
+        command,
+        text,
         save: e.starts_with("save the project first"),
         unsaved,
         key_taken: e.starts_with("Nothing was published. (publish.keytaken) "),
         update,
     }
+}
+
+/// The parameters and commands the engine's messages name for a script, and the pane's own words for
+/// them, replaced in this order once each `"item": <id>` is out.
+const FOR_SCRIPTS: [(&str, &str); 11] = [
+    (" (share.analyzeGeoLens with \"asNew\": true, then share.publishGeoLens with the \"item\" it answers)", ""),
+    (
+        "; name the item to publish to its dataset, or publish this layer as new (\"asNew\": true), then name its item",
+        ". Choose Publish as New to give this layer a dataset of its own",
+    ),
+    (
+        "to publish this layer to that dataset, run share.analyzeGeoLens first, or publish it as new",
+        "choose Update Existing Dataset where the pane offers it, or Publish as New",
+    ),
+    (
+        "publishing it from this project needs \"update\": true, or publish it as new (\"asNew\": true, then name its item)",
+        "Publish asks before it updates that dataset from this project, and Publish as New makes another one",
+    ),
+    (
+        "; name it to publish to that dataset",
+        ". To publish to that dataset, give this layer the item's name and choose Update Existing Dataset",
+    ),
+    ("run share.analyzeGeoLens for ", "analyze "),
+    ("run share.analyzeGeoLens again", "analyze again"),
+    ("Run share.analyzeGeoLens again", "Analyze again"),
+    ("run share.analyzeGeoLens", "analyze it"),
+    (" (connection.login)", ""),
+    ("Nothing was published. (publish.keytaken) ", "Nothing was published. "),
+];
+
+/// An engine message as the pane shows it: what it says for scripts in the pane's own words, and
+/// without the code it starts with, which is for the pane. Messages keeps the engine's text.
+fn in_words(text: &str) -> String {
+    let code = |t: &&str| t.strip_prefix("(publish.").and_then(|t| t.split_once(") ")).map(|(_, said)| said.len());
+    let mut said = code(&text).map_or(text, |n| &text[text.len() - n..]).to_string();
+    for (before, after) in [(" with \"item\": ", ""), (" (\"item\": ", ")")] {
+        while let Some(at) = said.find(before) {
+            let rest = &said[at + before.len()..];
+            let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            if digits == 0 || !rest[digits..].starts_with(after) {
+                break;
+            }
+            said.replace_range(at..at + before.len() + digits + after.len(), "");
+        }
+    }
+    for (script, pane) in FOR_SCRIPTS {
+        said = said.replace(script, pane);
+    }
+    said
 }
 
 /// How the engine's stop at a warning ends, after what the server said.
@@ -520,10 +577,10 @@ fn stopped(e: &str, sent: Value) -> Option<Outcome> {
     Some(match parsed {
         Some((said, codes)) => Outcome::Stopped { warnings: warnings(said, &codes), codes, why: None, sent },
         None => Outcome::Stopped {
-            warnings: vec![Row { code: None, text: e.to_string(), fix: None, error: false }],
+            warnings: vec![Row { code: None, text: in_words(e), fix: None, error: false }],
             codes: Vec::new(),
             why: Some(tl!(
-                "The pane can't tell which codes these warnings have: change what they name, or publish with share.publishGeoLens and its \"accept\" list."
+                "The pane can't tell which codes these warnings have, so it can't accept them: change what they name and publish again."
             )),
             sent,
         },
@@ -979,9 +1036,10 @@ fn outcome(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, shown: &Key) {
                 ui.add(egui::Label::new(RichText::new(text).color(t.text)).wrap().selectable(true));
             });
         }
-        Outcome::Refused { text, save: offer_save, key_taken, update: from, .. } => {
+        Outcome::Refused { command, text, save: offer_save, key_taken, update: from, .. } => {
             card(ui, t, t.red, |ui| {
-                ui.label(RichText::new(tl!("Not published")).font(semibold(13.0)));
+                let title = if *command == ANALYZE { tl!("Not analyzed") } else { tl!("Not published") };
+                ui.label(RichText::new(title).font(semibold(13.0)));
                 ui.add(egui::Label::new(RichText::new(text).color(t.text)).wrap().selectable(true));
                 if *key_taken {
                     ui.add(
