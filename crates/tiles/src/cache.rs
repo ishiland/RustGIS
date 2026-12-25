@@ -2432,6 +2432,15 @@ pub fn http_status(error: &str) -> Option<u16> {
     (known && code.bytes().all(|b| b.is_ascii_digit())).then(|| code.parse().ok()).flatten()
 }
 
+/// Whether a download failed only because its answer passed the caller's limit, as the native
+/// fetcher (`larger than 16 bytes`) and the browser's (also `64 bytes is too large`) say it: the
+/// server did give the document.
+pub fn past_limit(error: &str) -> bool {
+    let error = own_words(error);
+    let count = error.strip_suffix(" bytes is too large").map(|e| e.rsplit(' ').next().unwrap_or(e));
+    crate::remote::is_larger_than(error) || count.is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Downloads a file the user named (data added by its web address): up to [`MAX_DOWNLOAD`]
 /// bytes, uncached, off the frame (a thread natively, the browser's fetch on the web), counted as
 /// a fetch under way.
@@ -2556,7 +2565,7 @@ pub type DoneFetchedDetailed = Box<dyn FnOnce(Result<Fetched, Failure>) + Send>;
 
 /// Like [`download_detailed`], giving up after `timeout` natively; a status in `omit` isn't
 /// recorded as a failure.
-fn download_detailed_within(url: &str, max: usize, timeout: std::time::Duration, omit: &'static [u16], done: DoneDetailed) {
+pub fn download_detailed_within(url: &str, max: usize, timeout: std::time::Duration, omit: &'static [u16], done: DoneDetailed) {
     download_reaching(url, max, timeout, omit, Reaching::Any, done);
 }
 
@@ -5389,6 +5398,27 @@ mod upload_tests;
 #[expect(clippy::disallowed_methods, reason = "a thread the system refuses fails the test, as it should")]
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_an_answer_past_its_limit_counts_as_one() {
+        for e in [
+            "larger than 16 bytes",
+            "https://x.org/list: larger than 16 bytes",
+            "64 bytes is too large",
+            "https://x.org/list: 64 bytes is too large",
+        ] {
+            assert!(past_limit(e), "{e}");
+        }
+        for e in [
+            "HTTP 401",
+            "http status: 500: larger than 16 bytes",
+            "http status: 500: 64 bytes is too large",
+            "many bytes is too large",
+            "timed out",
+        ] {
+            assert!(!past_limit(e), "{e}");
+        }
+    }
+
     /// A sign-in answer of `max` bytes is read whole; one byte more is refused, as is an endless
     /// one, which stops at `max + 1` bytes instead of growing.
     #[cfg(not(target_arch = "wasm32"))]

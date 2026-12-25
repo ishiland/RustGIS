@@ -1322,6 +1322,12 @@ background on both desktop and web; database tests run synchronously on desktop.
 doesn't offer database kinds for new connections; saved database rows remain visible but cannot
 be opened or tested there. Earth Search and Planetary Computer remain available under **Library**.
 
+Many OGC API servers show their landing page to anyone, so **Test** also asks for the list of
+collections that page links to, with the same login. A server that answers 401 or 403 there has
+refused the login, and the test says so. Any other failure is told beside the service's name. The
+test reads at most 1 MiB of the list, waits at most 60 seconds for it, and stops when you edit or
+close the form.
+
 For a new web-service connection, enter its Basic password or header/query API key to test it before
 saving. The test uses only the entered login, not a saved service login or an S3 session login
 at the same address.
