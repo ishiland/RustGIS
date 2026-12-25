@@ -4207,7 +4207,10 @@ fn geolens_publish_sends_field_aliases_and_says_how_many_it_leaves_out() {
             s.run(command, &json!({"connection": c, "layer": layer})).unwrap();
             s.run("project.save", &json!({"path": project})).unwrap();
         }
-        s.notices_since(mark).iter().filter(|n| n.text.contains("field alias")).map(|n| n.text.clone()).collect()
+        let said = s.notices_since(mark);
+        let said: Vec<_> = said.iter().filter(|n| n.text.contains("field alias")).collect();
+        assert!(said.iter().all(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedOverLimit)), "a loss: {said:?}");
+        said.iter().map(|n| n.text.clone()).collect()
     };
     let named = |s: &mut Session, layer: &str, alias: &dyn Fn(usize) -> Option<String>| {
         let layer = s.map_mut().layers.iter_mut().find(|l| l.name == layer).unwrap();

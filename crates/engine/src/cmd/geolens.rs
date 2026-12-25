@@ -770,6 +770,11 @@ mod desktop {
         (titles, left)
     }
 
+    /// The note for the aliases of `layer` that [`titles`] left out.
+    fn titles_note(layer: &str, left: &str) -> Note {
+        Note::loss(rustgis_data::loss::LossCode::DroppedOverLimit, format!("{layer}: {left}"))
+    }
+
     pub(super) fn analyze_work(s: &Session, p: &Value) -> Result<Work, String> {
         let map = super::web_map::is_map(p)?;
         check_parameters(p, false, map)?;
@@ -838,7 +843,7 @@ mod desktop {
             let fields: Vec<Value> =
                 plan.layer.dataset.fields.iter().map(|f| json!({"name": f.name, "type": f.ty.label(), "alias": f.alias})).collect();
             notes.push(format!("{layer}: fields hidden in the attribute table are published too"));
-            notes.extend(titles(&plan.layer.dataset.fields).1.map(|left| Note::plain(format!("{layer}: {left}"))));
+            notes.extend(titles(&plan.layer.dataset.fields).1.map(|left| titles_note(&layer, &left)));
             if exported.features == 0 {
                 notes.push(Note::plain(format!("{layer} has no features with a shape to publish (publish.empty)")));
             }
@@ -1541,7 +1546,7 @@ mod desktop {
             if caps.ext == Some("fgb") {
                 notes.extend(dates_note(&layer, date_fields(&plan.layer)));
             }
-            notes.extend(untitled.map(|left| Note::plain(format!("{layer}: {left}"))));
+            notes.extend(untitled.map(|left| titles_note(&layer, &left)));
             let dry = match cache::post_named_blocking(&apply_url, cache::Body::Json(&manifest(true)), WAIT)
                 .map_err(refused_request)
                 .and_then(|a| entry_for(&a.bytes, &remote.dataset_key, true))
