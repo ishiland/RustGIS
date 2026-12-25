@@ -2949,11 +2949,9 @@ mod tests {
             ("raster.georeference", "Georeference pane queues the warp. Inline by ID (#5705)"),
             ("report.export", "Writes inline by ID (#5705). report export has a worker"),
             ("script.run", "Script pane prepares a copy. Inline by ID (#5705)"),
-            ("share.analyzeGeoLens", "Runs inline by ID (#5705)"),
             ("share.exportLayer", "Writes inline by ID (#5705). Export Layer has a worker"),
             ("share.exportMap", "Writes inline by ID (#5705). Export Map has a worker"),
             ("share.exportRaster", "Writes inline by ID (#5705). Export Raster has a worker"),
-            ("share.publishGeoLens", "Runs inline by ID (#5705)"),
         ];
 
         let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
