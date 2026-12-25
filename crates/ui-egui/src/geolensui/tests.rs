@@ -1906,8 +1906,7 @@ fn shown(h: &Harness<'static, RustGisApp>) -> String {
 
 /// Nothing in `text` is a command or a parameter of one.
 fn assert_words(text: &str) {
-    for script in ["share.", "connection.login", "\"asNew\"", "\"item\"", "\"update\"", "\"accept\"", "(publish.update)", "(publish.login)"]
-    {
+    for script in ["share.", "connection.login", "\"asNew\"", "\"item\"", "\"update\"", "\"accept\"", "(publish."] {
         assert!(!text.contains(script), "{script}: {text}");
     }
 }
@@ -2000,6 +1999,49 @@ fn the_pane_names_its_buttons_and_no_command() {
     let said = shown(&h);
     assert_words(&said);
     assert!(said.ends_with(". Choose Publish as New to give this layer a dataset of its own"), "{said}");
+}
+
+/// The engine's refusals that ask for Analyze name the command; in the pane they name the step.
+#[test]
+fn a_refusal_that_asks_for_analyze_names_no_command() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness();
+    let c = ready(&mut h, &server);
+    choose_connection(&mut h);
+    let refused = |h: &mut Harness<'static, RustGisApp>, more: serde_json::Value, said: &str| {
+        let mut p = json!({"connection": c, "layer": "Cities"});
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let error = h.state_mut().session.run("share.publishGeoLens", &p).unwrap_err();
+        let shown = super::in_words(&error);
+        assert_words(&shown);
+        assert!(error.contains("share.analyzeGeoLens") && shown.contains(said), "{shown}");
+    };
+    h.state_mut().session.run("project.save", &json!({"path": dir.path().join("p.rgis")})).unwrap();
+    refused(&mut h, json!({}), "analyze Cities first: ");
+    // Renamed while Analyze runs.
+    h.state_mut().reads_off_frame = true;
+    control(&h, "Analyze").click();
+    h.run_steps(1);
+    h.state_mut().session.run("layer.rename", &json!({"layer": "Cities", "name": "Towns"})).unwrap();
+    wait_landed(&mut h, "Analyze");
+    let said = shown(&h);
+    assert_words(&said);
+    assert!(said.ends_with("renamed or removed while Analyze ran. Analyze again."), "{said}");
+    h.state_mut().session.run("layer.rename", &json!({"layer": "Towns", "name": "Cities"})).unwrap();
+    h.run_steps(2);
+    h.state_mut().reads_off_frame = false;
+    click(&mut h, "Analyze");
+    let project = &mut h.state_mut().session.project;
+    let item = project.shared[0].id;
+    project.shared[0].remote.as_mut().unwrap().map = String::new();
+    h.state_mut().session.run("project.save", &json!({})).unwrap();
+    refused(&mut h, json!({"item": item}), "To publish Cities to its dataset, analyze it first");
+    let project = &mut h.state_mut().session.project;
+    let twin = project.maps[0].clone();
+    project.maps.push(twin);
+    refused(&mut h, json!({}), "Give the maps distinct names and analyze again.");
 }
 
 /// An OGC API connection without the server's /api isn't in the list: the pane says why and opens it.
