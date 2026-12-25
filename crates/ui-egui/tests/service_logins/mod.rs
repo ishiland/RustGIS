@@ -149,6 +149,31 @@ fn service_http_test_and_save_need_confirmation() {
 }
 
 #[test]
+fn another_method_picked_after_a_test_still_asks_for_a_login() {
+    let mut h = session_ui();
+    header_form(&mut h, "http://127.0.0.1:9/wms");
+    h.get_by_label("Send the login over unencrypted http://").click();
+    settle(&mut h);
+    h.get_by_role_and_label(Role::Button, "Test").click();
+    settle(&mut h);
+    assert_redacted(&h);
+    let method = |h: &mut Harness, name: &str| {
+        h.get_by_role_and_label(Role::ComboBox, "Method").click();
+        settle(h);
+        h.get_by_label(name).click();
+        settle(h);
+        h.get_by_role_and_label(Role::Button, "Save").click();
+        settle(h);
+    };
+    method(&mut h, "API key in the query");
+    assert!(h.state().dialogs.error.as_deref().is_some_and(|e| e.contains("cleared the login")), "{:?}", h.state().dialogs.error);
+    assert!(h.state().session.connections.connections.is_empty());
+    method(&mut h, "None");
+    assert_eq!(h.state().dialogs.open, None, "a connection without a login needs none");
+    assert_eq!(h.state().session.connections.connections.len(), 1);
+}
+
+#[test]
 fn edited_service_test_button_is_disabled_and_retains_the_unsent_key() {
     let mut h = session_ui();
     let c = h
