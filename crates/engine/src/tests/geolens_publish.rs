@@ -2475,9 +2475,10 @@ fn a_map_of_rasters_publishes_to_a_server_that_takes_no_vector_format() {
     analyze_map(&mut s, &c);
     assert_eq!(publish_map(&mut s, &c, json!({})).unwrap()["status"], "created");
 
-    // Features can't go there, which is said before anything is sent.
+    // Features can't go there, which is said before anything is sent, a raster above them too.
     let refused = "the server takes neither FlatGeobuf nor GeoPackage uploads (publish.format)";
     add_layer(&mut s, &d, "x", POINTS);
+    add_raster(&mut s);
     assert_eq!(s.run("share.analyzeGeoLens", &json!({"connection": c, "target": "webMap"})).unwrap_err(), refused);
     server.behaviour.lock().unwrap().no_vector = false;
     analyze_map(&mut s, &c);
