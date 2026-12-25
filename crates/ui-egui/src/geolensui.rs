@@ -144,8 +144,8 @@ pub struct State {
 enum Ask {
     /// The project names the server and was published there from another computer.
     Server { command: &'static str, params: Value, key: Key },
-    /// The layer was last published to its dataset from another project file.
-    Update { from: String, params: Value, key: Key },
+    /// The layer was published to its dataset from another project file (`from`, where known).
+    Update { from: Option<String>, params: Value, key: Key },
 }
 
 /// One thing a run said.
@@ -187,8 +187,9 @@ enum Outcome {
         /// Whether the project had unsaved changes then: saving them answers `save`.
         unsaved: bool,
         key_taken: bool,
-        /// The project the dataset was last published from, when updating it needs the user's yes.
-        update: Option<String>,
+        /// Whether updating the dataset needs the user's yes, and the project it was last published
+        /// from, where that is known.
+        update: Option<Option<String>>,
     },
 }
 
@@ -484,7 +485,7 @@ fn unsaved(app: &RustGisApp) -> bool {
 /// A refusal: its text, and whether saving the project, publishing as new or a yes to updating
 /// is its way out.
 fn refused(e: &str, unsaved: bool, other_project: Option<&str>) -> Outcome {
-    let update = other_project.filter(|_| e.starts_with("(publish.update) ")).map(str::to_owned);
+    let update = e.starts_with("(publish.update) ").then(|| other_project.map(str::to_owned));
     Outcome::Refused {
         text: e.to_string(),
         save: e.starts_with("save the project first"),
@@ -810,7 +811,7 @@ fn actions(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, key: Option<&Key>) {
         if let Some(from) = &key.other_project
             && app.ui.geolens.report.as_ref().is_some_and(|(k, _)| k.same_item(key))
         {
-            app.ui.geolens.asking = Some(Ask::Update { from: from.clone(), params: p, key: key.clone() });
+            app.ui.geolens.asking = Some(Ask::Update { from: Some(from.clone()), params: p, key: key.clone() });
             app.ui.geolens.reveal = true;
         } else {
             ask_then_run(app, PUBLISH, p, key.clone());
@@ -825,10 +826,14 @@ fn asking(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, server: bool) {
             "This project was published to {server} through a connection this computer doesn't have. Send requests to it?",
             &[("server", &key.selection.server)],
         ),
-        Some(Ask::Update { from, .. }) => i18n::fmt(
+        Some(Ask::Update { from: Some(from), .. }) => i18n::fmt(
             "This layer was last published to its dataset from {project}. Update that dataset from this project?",
             &[("project", from)],
         ),
+        Some(Ask::Update { from: None, .. }) => tl!(
+            "GeoLens already has this layer's dataset, sent by a copy of this project or before it was closed without saving. Update that dataset from this project?"
+        )
+        .to_string(),
         None => return,
     };
     let (mut go, mut stop, mut fresh) = (false, false, false);

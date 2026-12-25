@@ -1109,6 +1109,8 @@ fn project_item(h: &mut Harness<'static, RustGisApp>, server: &GeoLens) -> Strin
             project: String::new(),
             map: String::new(),
             layer_id: None,
+            datasets: Vec::new(),
+            analyzed: String::new(),
         }),
     });
     choose_connection(h);
@@ -1410,6 +1412,32 @@ fn a_publish_refused_for_another_project_asks_to_update() {
 }
 
 #[test]
+fn a_dataset_the_server_already_has_is_updated_after_a_yes() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness();
+    ready(&mut h, &server);
+    choose_connection(&mut h);
+    click(&mut h, "Analyze");
+    let path = dir.path().join("p.rgis");
+    h.state_mut().session.run("project.save", &json!({"path": path})).unwrap();
+    let never = h.state().session.project.shared.clone();
+    click(&mut h, "Publish");
+    assert_eq!(server.applied().len(), 1);
+
+    // As in a copy saved before that publish: the key is there, and nothing says it was sent.
+    h.state_mut().session.project.shared = never;
+    h.run_steps(2);
+    click(&mut h, "Publish");
+    assert_eq!(server.applied().len(), 1, "nothing goes over the other copy's data unasked");
+    click(&mut h, "Update It…");
+    assert!(h.query_by_label_contains("GeoLens already has this layer's dataset").is_some());
+    click(&mut h, "Update It");
+    assert_eq!(server.applied().len(), 2);
+}
+
+#[test]
 fn save_as_cannot_reuse_an_update_accepted_before_a_warning() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let server = GeoLens::new();
@@ -1645,7 +1673,7 @@ fn an_edit_keeps_how_the_last_publish_ended() {
     assert!(h.query_by_label("Published").is_none());
 }
 
-/// A map renamed, or a layer removed and added again, leaves its item to nobody: the pane offers to
+/// A map deleted, or a layer removed and added again, leaves its item to nobody: the pane offers to
 /// go on with that dataset, and does so only when asked.
 #[test]
 fn a_dataset_whose_layer_or_map_is_gone_can_be_updated() {
@@ -1658,6 +1686,11 @@ fn a_dataset_whose_layer_or_map_is_gone_can_be_updated() {
     assert!(h.query_by_label("Update Existing Dataset").is_none());
     let map = h.state().session.map().name.clone();
     h.state_mut().session.run("map.rename", &json!({"map": map, "name": "Renamed"})).unwrap();
+    h.run_steps(2);
+    assert!(!disabled(&h, "Publish") && h.query_by_label("Update Existing Dataset").is_none(), "a renamed map's layer keeps its dataset");
+    // A copy of the map, once the map is gone.
+    h.state_mut().session.run("map.duplicate", &json!({"name": "Copy"})).unwrap();
+    h.state_mut().session.run("map.remove", &json!({"name": "Renamed"})).unwrap();
     h.run_steps(2);
     assert!(disabled(&h, "Publish"));
     click(&mut h, "Update Existing Dataset");

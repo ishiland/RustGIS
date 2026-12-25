@@ -5197,6 +5197,12 @@ impl Map {
         GroupTidy { parents, anchors }
     }
 
+    /// Takes `other`'s next layer id where it is higher: `other` is this map in another state
+    /// (undo, redo), so no id it handed out is handed out again.
+    pub fn keep_layer_ids(&mut self, other: &Map) {
+        self.next_layer_id = self.next_layer_id.max(other.next_layer_id);
+    }
+
     /// The map's layers as they stand (their ids in order, and the next id), cheap to take before
     /// adding several layers that must all go in or none: see [`Map::restore_layers`].
     pub fn layer_mark(&self) -> LayerMark {

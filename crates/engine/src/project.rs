@@ -261,6 +261,7 @@ pub const CAPABILITIES: &[&str] = &[
     POINT_DISPLACEMENT,
     DISPLACEMENT_CENTRE_OUTLINE,
     SHARED_ITEM_REMOTE,
+    SHARED_ITEM_MAP,
     "raster-class-style",
     "raster-classify-manual",
     "layout-element-shadow",
@@ -350,6 +351,10 @@ pub(crate) const DISPLACEMENT_CENTRE_OUTLINE: &str = "displacement-centre-outlin
 /// A shared item published to a server (`SharedItem::remote`, #3262): an older reader would save
 /// the project again without its dataset key, and the next publish would make a second dataset.
 pub(crate) const SHARED_ITEM_REMOTE: &str = "shared-item-remote";
+/// A map published to a server, with the dataset each of its layers was sent to
+/// (`RemoteItem::datasets`). An older reader would save the project without them, and a layer that
+/// later takes an earlier one's id would replace its dataset.
+pub(crate) const SHARED_ITEM_MAP: &str = "shared-item-map";
 /// A layer or table keeping the explicit encoding used to read its dBASE text.
 pub(crate) const DBF_ENCODING: &str = "dbf-encoding";
 /// A source using an explicit CRS for LAS/LAZ coordinates.
@@ -1911,6 +1916,20 @@ impl Project {
     /// which takes its place (undo, redo): the counter never goes back.
     pub(crate) fn keep_table_ids(&mut self, other: &Project) {
         self.next_table_id = self.next_table_id.max(other.next_table_id);
+    }
+
+    /// Keeps the next layer id of each map published to GeoLens, from another state of the
+    /// project, in this one, which takes its place (undo, redo): it only goes up, so a layer added
+    /// after an Undo never takes the id of one undone, which the map's item may still name.
+    pub(crate) fn keep_layer_ids(&mut self, other: &Project) {
+        let published = |name: &str| {
+            other.shared.iter().any(|i| i.kind == crate::cmd::geolens::MAP_KIND && i.remote.as_ref().is_some_and(|r| r.map == name))
+        };
+        for m in &mut self.maps {
+            if let Some(was) = other.maps.iter().find(|o| o.instance_id() == m.instance_id() && published(&o.name)) {
+                m.keep_layer_ids(was);
+            }
+        }
     }
 
     /// Keeps the ids field packages hold, recorded in another state of the project, in this one,

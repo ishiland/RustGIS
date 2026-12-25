@@ -72,7 +72,25 @@ pub struct SharedItem {
     pub remote: Option<RemoteItem>,
 }
 
-/// A shared item's dataset on a server. It never holds a key or a token.
+impl SharedItem {
+    /// Whether it was shared: an item of a server holds its keys from the Analyze before its first
+    /// publish.
+    pub fn published(&self) -> bool {
+        self.remote.as_ref().is_none_or(|r| !r.project.is_empty() || r.dataset_id.is_some())
+    }
+
+    /// Binds a published map's item to the map named `map`; empty: to none, keeping its name.
+    pub(crate) fn bind_map(&mut self, map: &str) {
+        if let Some(r) = self.remote.as_mut() {
+            r.map = map.to_string();
+        }
+        if !map.is_empty() {
+            (self.source, self.name) = (map.to_string(), map.to_string());
+        }
+    }
+}
+
+/// A shared item's dataset, or a map, on a server. It never holds a key or a token.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RemoteItem {
     /// The server's address, without credentials.
@@ -93,6 +111,37 @@ pub struct RemoteItem {
     pub map: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layer_id: Option<u32>,
+    /// A map's datasets: the key each uploaded layer is sent to, set by Analyze, those a later
+    /// publish left off the map included, as they stay on the server. A layer read from the server
+    /// has no key, only its dataset's id.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub datasets: Vec<MapDataset>,
+    /// A digest of the layers, fields and definition queries a map's last Analyze listed: Publish
+    /// sends only what was listed.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub analyzed: String,
+}
+
+/// One layer's dataset a map's publish sent ([`RemoteItem::datasets`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MapDataset {
+    pub key: String,
+    /// Set once the server has said it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// The layer's id in the map.
+    pub layer_id: u32,
+    /// What it reads (its kind and file), which a rename leaves alone: another layer that takes
+    /// the same id has another.
+    pub reads: String,
+    /// The layer's name when it was last sent, or listed for its first publish.
+    pub layer: String,
+    /// Whether the server may hold it: a publish got as far as sending its manifest.
+    #[serde(default)]
+    pub sent: bool,
+    /// Whether the last map published shows it.
+    #[serde(default)]
+    pub shown: bool,
 }
 
 /// Error returned when the project already holds `MAX_ITEMS` shared items and all are remote.
@@ -295,7 +344,19 @@ pub fn commands() -> Vec<C> {
         share_as("share.webScene", "Web Scene", web_scene, r#"{"map"?: name, "path"?: "*.gltf" (polygons extruded by their layer's extrusion)}"#),
         share_as("share.linkChart", "Web Link Chart", web_link_chart, r#"{"relationship"?: name (default: every relationship), "path"?: "*.html"}"#),
         C::new("share.jobs", "Jobs", "Publish › Share As", |s, _| {
-            let items: Vec<Value> = s.project.shared.iter().rev().map(|i| serde_json::to_value(i).unwrap_or(Value::Null)).collect();
+            let items: Vec<Value> = s
+                .project
+                .shared
+                .iter()
+                .rev()
+                .map(|i| {
+                    let mut v = serde_json::to_value(i).unwrap_or(Value::Null);
+                    if i.remote.is_some() {
+                        v["published"] = json!(i.published());
+                    }
+                    v
+                })
+                .collect();
             Ok(json!({"items": items, "stores": s.project.data_stores}))
         }).roles(&[]).effects(crate::policy::Effects::NONE)
         .view(),
@@ -3397,6 +3458,8 @@ mod tests {
                     project: String::new(),
                     map: String::new(),
                     layer_id: None,
+                    datasets: Vec::new(),
+                    analyzed: String::new(),
                 }),
             })
             .collect();

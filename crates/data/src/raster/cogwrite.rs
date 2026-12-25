@@ -1835,6 +1835,11 @@ pub fn written_bands(r: &Raster, band: usize) -> Result<Vec<usize>> {
     Ok(plan(r, band)?.bands)
 }
 
+/// Whether [`write`] and [`write_file`] write `r`'s samples, given `band`, as floating point.
+pub fn writes_floats(r: &Raster, band: usize) -> Result<bool> {
+    Ok(matches!(plan(r, band)?.sample, Sample::Float32 | Sample::Float64))
+}
+
 /// A raster as the bytes of a cloud-optimised GeoTIFF (for the browser, which downloads them).
 pub fn write(r: &Raster, band: usize) -> Result<Vec<u8>> {
     write_with_info(r, band).map(|(bytes, _)| bytes)

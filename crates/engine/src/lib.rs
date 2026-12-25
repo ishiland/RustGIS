@@ -5756,6 +5756,7 @@ impl Session {
             std::mem::swap(&mut self.opened_package, &mut files.opened_package);
         }
         self.project.keep_table_ids(&cur);
+        self.project.keep_layer_ids(&cur);
         self.project.keep_field_ids(&cur);
         self.keep_field_floors();
         self.reopen_layout(open, saved);
@@ -5805,6 +5806,7 @@ impl Session {
             std::mem::swap(&mut self.opened_package, &mut files.opened_package);
         }
         self.project.keep_table_ids(&cur);
+        self.project.keep_layer_ids(&cur);
         self.project.keep_field_ids(&cur);
         self.keep_field_floors();
         self.reopen_layout(open, saved);
@@ -5898,6 +5900,21 @@ impl Session {
         self.undo.iter().chain(&self.redo).flat_map(|step| &step.0.shared).chain(&self.project.shared).map(|i| i.id).max().unwrap_or(0)
     }
 
+    /// Binds a published map's `item` to its map in the restored project: the map itself, whatever
+    /// its name is there, or one whose removal this restore takes back.
+    fn keep_map_binding(&self, before: &Project, item: &mut cmd::sharing::SharedItem) {
+        let Some(r) = item.remote.as_ref() else { return };
+        let named = |p: &Project, name: &str| p.maps.iter().find(|m| m.name == name).map(rustgis_map::Map::instance_id);
+        let holds = |p: &Project, id: u64| p.maps.iter().any(|m| m.instance_id() == id);
+        let saved = || {
+            let saved = self.project.shared.iter().find(|i| i.id == item.id)?.remote.as_ref().filter(|s| s.dataset_key == r.dataset_key)?;
+            named(&self.project, &saved.map).filter(|id| !holds(before, *id))
+        };
+        let owner = named(before, &r.map).filter(|id| holds(&self.project, *id)).or_else(saved);
+        let name = owner.and_then(|id| self.project.maps.iter().find(|m| m.instance_id() == id)).map(|m| m.name.clone());
+        item.bind_map(&name.unwrap_or_default());
+    }
+
     /// Restoring a project keeps the latest server state and dataset keys while restoring
     /// local map bindings. Items removed by `share.removeItem` return only
     /// when restoring a state before their removal. Returns whether the list needs saving.
@@ -5907,13 +5924,24 @@ impl Session {
         let mut live: Vec<_> = before.shared.iter().filter(|i| i.remote.is_some() && !removed(&self.project, i)).cloned().collect();
         // Copies share layer ids. A live binding survives only if it still names the same layer.
         for item in &mut live {
+            if item.kind == cmd::geolens::MAP_KIND {
+                self.keep_map_binding(before, item);
+                continue;
+            }
             let Some(r) = item.remote.as_mut() else { continue };
             let Some(id) = r.layer_id else { continue };
             let owner = |p: &Project, name: &str| {
                 let map = p.maps.iter().find(|m| m.name == name)?;
                 Some(crate::policy::LayerKey::of(map, map.layer(id)?))
             };
-            if !r.map.is_empty() && owner(before, &r.map) == owner(&self.project, &r.map) {
+            let was = owner(before, &r.map).filter(|_| !r.map.is_empty());
+            if !r.map.is_empty() && was == owner(&self.project, &r.map) {
+                continue;
+            }
+            // The same layer of a map this restore renames.
+            let holds = |m: &&rustgis_map::Map| m.layer(id).is_some_and(|l| Some(crate::policy::LayerKey::of(m, l)) == was);
+            if let Some(m) = self.project.maps.iter().find(holds) {
+                r.map.clone_from(&m.name);
                 continue;
             }
             r.map.clear();

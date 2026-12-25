@@ -90,6 +90,9 @@ impl Project {
         if self.shared.iter().any(|item| item.remote.is_some()) {
             required.push(super::SHARED_ITEM_REMOTE);
         }
+        if self.shared.iter().any(|item| item.kind == crate::cmd::geolens::MAP_KIND && item.remote.is_some()) {
+            required.push(super::SHARED_ITEM_MAP);
+        }
         for name in style_capabilities(&self.styles) {
             if !required.contains(&name) {
                 required.push(name);
