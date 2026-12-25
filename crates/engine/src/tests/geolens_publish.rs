@@ -4239,6 +4239,27 @@ fn geolens_publish_sends_field_aliases_and_says_how_many_it_leaves_out() {
     let left = "wide: 2 field alias(es) aren't published, so GeoLens shows those fields' names: it takes 500 for a dataset";
     assert_eq!(publish(&mut s, "wide"), [left, left], "Analyze says it, then Publish");
     assert_eq!(server.applied()[0]["datasets"][0]["attributes"].as_array().unwrap().len(), 500);
+
+    // One of just the length goes whole. One longer is cut, which isn't said of one left out.
+    named(&mut s, "wide", &|i| Some("x".repeat(if i < 499 { 500 } else { 501 })));
+    server.forget();
+    let cut = "wide: 1 field alias(es) are cut to 500 characters, the most GeoLens takes";
+    assert_eq!(publish(&mut s, "wide"), [left, cut, left, cut]);
+    let sent = &server.applied()[0]["datasets"][0]["attributes"];
+    assert!(sent.as_array().unwrap().iter().all(|a| a["title"] == "x".repeat(500)), "{sent}");
+
+    // The layer's name is the dataset's title.
+    for (n, cut) in [(500, false), (501, true)] {
+        let name = "n".repeat(n);
+        s.run("layer.addData", &json!({"path": d.0.join("pontos.geojson")})).unwrap();
+        s.map_mut().layers.iter_mut().find(|l| l.name.starts_with("pontos")).unwrap().name = name.clone();
+        let mark = s.notice_mark();
+        server.forget();
+        publish(&mut s, &name);
+        let said: Vec<_> = s.notices_since(mark).iter().filter(|n| n.text.contains("its name is cut to 500")).map(|n| n.loss()).collect();
+        assert_eq!(said, vec![Some(rustgis_data::loss::LossCode::DroppedOverLimit); if cut { 2 } else { 0 }], "{n}");
+        assert_eq!(server.applied()[0]["datasets"][0]["title"], "n".repeat(500));
+    }
 }
 
 /// A login GeoLens can't use is said with the way out, and another refusal by its reason; neither

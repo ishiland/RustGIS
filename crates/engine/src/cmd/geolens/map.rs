@@ -14,12 +14,16 @@ use super::style::{self, Loss, LossKind, Losses};
 
 /// Longest map layer name and map name the manifest takes.
 const MAX_NAME: usize = 255;
+/// How a longer name is said to be cut.
+const CUT_NAME: &str = "cut to 255 characters, the most GeoLens takes on a map";
 /// Longest dataset title.
 const MAX_TITLE: usize = 500;
 /// Most layers one map takes.
 pub(super) const MAX_MAP_LAYERS: usize = 200;
 /// Most bookmarks one map takes.
 const MAX_BOOKMARKS: usize = 100;
+/// Longest bookmark name.
+const MAX_BOOKMARK_NAME: usize = 120;
 /// The view a bookmark's extent is taken from, in logical pixels.
 const BOOKMARK_VIEW: (f64, f64) = (1280.0, 800.0);
 /// The most GeoLens tilts a map, in degrees; it answers a steeper view with a warning.
@@ -67,6 +71,11 @@ pub(super) struct MapPlan {
 fn clip(text: &str, max: usize, fallback: &str) -> String {
     let t: String = text.trim().chars().take(max).collect();
     if t.is_empty() { fallback.to_string() } else { t }
+}
+
+/// Whether [`clip`] cuts `text` to `max` characters.
+fn is_cut(text: &str, max: usize) -> bool {
+    text.trim().chars().count() > max
 }
 
 /// `text` as one line: GeoLens writes each loss item as a line of the map's notes and refuses the
@@ -125,8 +134,8 @@ fn bookmark_extent(c: &rustgis_map::Camera) -> rustgis_geom::Extent {
 
 /// The map's bookmarks as extents in longitude and latitude, each what a 1280 × 800 view of its
 /// camera shows, with the way it faces and tilts. One whose corners have no longitude and latitude
-/// is left out.
-fn bookmarks_of(m: &Map) -> Vec<Value> {
+/// is left out. Each comes with whether its name is cut.
+fn bookmarks_of(m: &Map) -> Vec<(Value, bool)> {
     m.bookmarks
         .iter()
         .filter_map(|b| {
@@ -141,13 +150,14 @@ fn bookmarks_of(m: &Map) -> Vec<Value> {
             let (east, n) = (fold(f64::max, |c| c.x, f64::MIN).clamp(-180.0, 180.0), fold(f64::max, |c| c.y, f64::MIN).clamp(-90.0, 90.0));
             let (bearing, pitch) = facing(&b.camera);
             (w < east && s < n).then(|| {
-                let mut mark = json!({"name": clip(&b.name, 120, "Bookmark"), "extent": [micro(w), micro(s), micro(east), micro(n)]});
+                let mut mark =
+                    json!({"name": clip(&b.name, MAX_BOOKMARK_NAME, "Bookmark"), "extent": [micro(w), micro(s), micro(east), micro(n)]});
                 for (what, degrees) in [("bearing", bearing), ("pitch", pitch)] {
                     if degrees != 0.0 {
                         mark[what] = style::num(degrees);
                     }
                 }
-                mark
+                (mark, is_cut(&b.name, MAX_BOOKMARK_NAME))
             })
         })
         .collect()
@@ -259,8 +269,16 @@ pub(super) fn plan(m: &Map, map_key: &str, shows: &dyn Fn(&Layer) -> Shows, base
             loss.push(map_loss("bookmarks", LossKind::SymbolStyle, format!("{left} bookmark(s) aren't published: {why}")));
         }
     }
+    let cut = marks.iter().filter(|(_, cut)| *cut).count();
+    if cut > 0 {
+        let what = format!("the names of {cut} bookmark(s) are cut to {MAX_BOOKMARK_NAME} characters, the most GeoLens takes");
+        loss.push(map_loss("bookmarks", LossKind::SymbolStyle, what));
+    }
+    if is_cut(&m.name, MAX_NAME) {
+        loss.push(map_loss("name", LossKind::SymbolStyle, format!("its name is {CUT_NAME}")));
+    }
     if !marks.is_empty() {
-        entry["bookmarks"] = Value::Array(marks);
+        entry["bookmarks"] = marks.into_iter().map(|(mark, _)| mark).collect();
     }
     if !loss.is_empty() {
         let mut summary: BTreeMap<&str, u64> = BTreeMap::new();
@@ -313,7 +331,7 @@ fn layer_entry(m: &Map, l: &Layer, shows: Shows, popups: bool, uploads: &mut Vec
     let dataset = match shows {
         Shows::Upload(k) => {
             let (attributes, left) = super::desktop::titles(&l.dataset.fields);
-            if let Some(left) = left {
+            for left in left {
                 losses.add("fields", LossKind::SymbolStyle, left);
             }
             uploads.push(Upload { key: k.clone(), title: clip(&l.name, MAX_TITLE, "Layer"), raster, attributes });
@@ -368,7 +386,13 @@ fn layer_entry(m: &Map, l: &Layer, shows: Shows, popups: bool, uploads: &mut Vec
         };
     }
     style::shows_at_no_zoom(st.min_zoom, st.max_zoom, ("zoom", LossKind::ScaleRangeClamped), "it shows", &mut losses);
+    if is_cut(&l.name, MAX_NAME) {
+        losses.add("name", LossKind::SymbolStyle, format!("its name is {CUT_NAME}"));
+    }
     if let Some(top) = groups.last() {
+        if is_cut(&top.name, MAX_NAME) {
+            losses.add("group", LossKind::SymbolStyle, format!("its group's name is {CUT_NAME}"));
+        }
         if groups.len() > 1 {
             losses.add(
                 "",

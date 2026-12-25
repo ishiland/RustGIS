@@ -753,26 +753,41 @@ mod desktop {
     const MAX_TITLE: usize = 500;
 
     /// The aliases of `fields` as the manifest's `attributes`, the titles GeoLens shows for them, and
-    /// what to say when it doesn't take them all.
-    pub(super) fn titles(fields: &[rustgis_data::Field]) -> (Vec<Value>, Option<String>) {
-        let mut titles: Vec<Value> = fields
+    /// what to say of those it doesn't take, or not whole.
+    pub(super) fn titles(fields: &[rustgis_data::Field]) -> (Vec<Value>, Vec<String>) {
+        let mut titles: Vec<(&str, String)> = fields
             .iter()
             .filter_map(|f| {
-                let alias: String = f.alias.as_deref()?.trim().chars().map(on_one_line).take(MAX_TITLE).collect();
-                (!alias.is_empty() && alias != f.name).then(|| json!({"source_name": f.name, "title": alias}))
+                let alias: String = f.alias.as_deref()?.trim().chars().map(on_one_line).collect();
+                (!alias.is_empty() && alias != f.name).then_some((f.name.as_str(), alias))
             })
             .collect();
         let past = titles.len().saturating_sub(MAX_TITLED);
         titles.truncate(MAX_TITLED);
-        let left = (past > 0).then(|| {
-            format!("{past} field alias(es) aren't published, so GeoLens shows those fields' names: it takes {MAX_TITLED} for a dataset")
-        });
-        (titles, left)
+        let cut = titles.iter().filter(|(_, alias)| alias.chars().count() > MAX_TITLE).count();
+        let mut said = Vec::new();
+        if past > 0 {
+            said.push(format!(
+                "{past} field alias(es) aren't published, so GeoLens shows those fields' names: it takes {MAX_TITLED} for a dataset"
+            ));
+        }
+        if cut > 0 {
+            said.push(format!("{cut} field alias(es) are cut to {MAX_TITLE} characters, the most GeoLens takes"));
+        }
+        let titles = titles
+            .into_iter()
+            .map(|(name, alias)| json!({"source_name": name, "title": alias.chars().take(MAX_TITLE).collect::<String>()}))
+            .collect();
+        (titles, said)
     }
 
-    /// The note for the aliases of `layer` that [`titles`] left out.
-    fn titles_note(layer: &str, left: &str) -> Note {
-        Note::loss(rustgis_data::loss::LossCode::DroppedOverLimit, format!("{layer}: {left}"))
+    /// What publishing `layer` on its own leaves out or cuts of its name and its fields' aliases.
+    fn cut_notes(layer: &rustgis_map::Layer) -> Vec<Note> {
+        let mut said = titles(&layer.dataset.fields).1;
+        if layer.name.chars().count() > MAX_TITLE {
+            said.push(format!("its name is cut to {MAX_TITLE} characters, the most GeoLens takes for a dataset's title"));
+        }
+        said.iter().map(|s| Note::loss(rustgis_data::loss::LossCode::DroppedOverLimit, format!("{}: {s}", layer.name))).collect()
     }
 
     pub(super) fn analyze_work(s: &Session, p: &Value) -> Result<Work, String> {
@@ -843,7 +858,7 @@ mod desktop {
             let fields: Vec<Value> =
                 plan.layer.dataset.fields.iter().map(|f| json!({"name": f.name, "type": f.ty.label(), "alias": f.alias})).collect();
             notes.push(format!("{layer}: fields hidden in the attribute table are published too"));
-            notes.extend(titles(&plan.layer.dataset.fields).1.map(|left| titles_note(&layer, &left)));
+            notes.extend(cut_notes(&plan.layer));
             if exported.features == 0 {
                 notes.push(Note::plain(format!("{layer} has no features with a shape to publish (publish.empty)")));
             }
@@ -1516,7 +1531,7 @@ mod desktop {
             };
             let mut entry = json!({
                 "key": remote.dataset_key,
-                "title": layer.chars().take(500).collect::<String>(),
+                "title": layer.chars().take(MAX_TITLE).collect::<String>(),
                 "sources": [{"type": "vector", "uri": format!("upload:{job}"), "checksum": checksum}],
                 "publication": {"intent": caps.intent},
             });
@@ -1527,7 +1542,7 @@ mod desktop {
             if !tagged.is_empty() {
                 entry["metadata"] = json!({"tags": tagged});
             }
-            let (titled, untitled) = titles(&plan.layer.dataset.fields);
+            let titled = titles(&plan.layer.dataset.fields).0;
             if !titled.is_empty() {
                 entry["attributes"] = json!(titled);
             }
@@ -1546,7 +1561,7 @@ mod desktop {
             if caps.ext == Some("fgb") {
                 notes.extend(dates_note(&layer, date_fields(&plan.layer)));
             }
-            notes.extend(untitled.map(|left| titles_note(&layer, &left)));
+            notes.extend(cut_notes(&plan.layer));
             let dry = match cache::post_named_blocking(&apply_url, cache::Body::Json(&manifest(true)), WAIT)
                 .map_err(refused_request)
                 .and_then(|a| entry_for(&a.bytes, &remote.dataset_key, true))

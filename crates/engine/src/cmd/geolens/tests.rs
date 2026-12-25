@@ -488,6 +488,35 @@ fn bookmarks_and_field_aliases_left_out_are_counted_by_their_reason() {
     }
 }
 
+#[test]
+fn a_name_or_alias_a_map_publish_cuts_is_listed() {
+    for over in [0, 1] {
+        let (mut m, id) = map_with(POLYGONS, "parcels");
+        let long = |n: usize| "x".repeat(n + over);
+        m.name = long(255);
+        let l = m.layer_mut(id).unwrap();
+        (l.name, l.dataset.fields[0].alias) = (long(255), Some(long(500)));
+        let mut g = rustgis_map::LayerGroup::new("Land");
+        (g.id, g.name, g.children) = (7, long(255), vec![id]);
+        m.groups.push(g);
+        m.bookmarks = vec![rustgis_map::Bookmark::new(long(120), rustgis_map::Camera::new(rustgis_geom::Coord::new(0.0, 0.0), 10.0))];
+        let p = map::plan(&m, "k", &|l: &Layer| Shows::Upload(format!("k-l{}", l.id)), &[]);
+        let layer = &p.entry["layers"][0];
+        let sent = [
+            &p.entry["name"],
+            &layer["display_name"],
+            &layer["style_config"]["builder"]["folder_group_name"],
+            &p.entry["bookmarks"][0]["name"],
+            &p.uploads[0].attributes[0]["title"],
+        ];
+        assert_eq!(sent.map(|v| v.as_str().unwrap().len()), [255, 255, 255, 120, 500]);
+        let mut cut: Vec<&str> =
+            p.loss.iter().filter(|l| l.detail.contains(" cut to ")).map(|l| l.path.rsplit('.').next().unwrap()).collect();
+        cut.sort_unstable();
+        assert_eq!(cut, if over == 0 { vec![] } else { vec!["bookmarks", "fields", "group", "name", "name"] });
+    }
+}
+
 /// A map of parcels (in a group), streets and a graphics layer, under two web tile layers.
 fn atlas() -> Map {
     let (mut m, parcels) = map_with(POLYGONS, "parcels");
