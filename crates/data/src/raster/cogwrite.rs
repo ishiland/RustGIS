@@ -647,7 +647,7 @@ fn colour_plan(r: &Raster, bands: Vec<usize>, has_alpha: bool) -> Plan {
     let mut plan = Plan {
         sample: Sample::Float32,
         rgb: true,
-        alpha: has_alpha.then(|| color_bands.len()),
+        alpha: has_alpha.then_some(color_bands.len()),
         nodata: r.nodata,
         palette: None,
         categorical: false,
