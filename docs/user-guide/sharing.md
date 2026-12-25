@@ -280,9 +280,12 @@ same dataset after edits. It opens the **To GeoLens** pane, also in **View › W
 the desktop app, the command line and Python; the browser can't write the file it uploads.
 
 In the pane, choose the layer (the selected one to start with) and a saved GeoLens connection; none
-is chosen for you. **Analyze** lists what would be published: the features and how many the
-definition query leaves out, the query itself, the fields, the format, the coordinate system, the
-size against the server's limit, and each loss or warning with its code and what to do. **Save
+is chosen for you. Only feature layers can be published this way, so rasters and tables aren't in
+the list. When the connection has no API key, or GeoLens doesn't accept it, **Edit Connection…**
+opens its settings: enter the key there and save. **Analyze** lists what would be published: the
+features and how many the definition query leaves out, the query itself, the fields, the format, the
+coordinate system, the size against the server's limit, and each loss or warning with its code and
+what to do. **Save
 Project** keeps the dataset's key; then **Publish**. When the server warns, the pane stops and
 shows the first 20 warnings and how many more there are. **Accept and Publish** goes ahead despite
 all of them, for that one publish only, and lists every code it accepts; the pane says when that

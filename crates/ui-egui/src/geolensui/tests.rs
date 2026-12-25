@@ -2001,3 +2001,46 @@ fn the_pane_names_its_buttons_and_no_command() {
     assert_words(&said);
     assert!(said.ends_with(". Choose Publish as New to give this layer a dataset of its own"), "{said}");
 }
+
+/// An OGC API connection without the server's /api isn't in the list: the pane says why and opens it.
+#[test]
+fn a_connection_without_api_is_named_instead_of_missing() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("ui.pane.geolens", json!({"open": true})).unwrap();
+    let new = |app: &mut RustGisApp, name: &str, address: &str| {
+        let c = app.session.run("connection.new", &json!({"kind": "ogcapi", "name": name, "address": address})).unwrap();
+        c["id"].as_str().unwrap().to_string()
+    };
+    h.run_steps(2);
+    assert!(h.query_by_label("Edit Connection…").is_none());
+    let id = new(h.state_mut(), "Town GIS", "https://gis.example.org");
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("The address of the connection Town GIS doesn't end in /api").is_some());
+    click(&mut h, "Edit Connection…");
+    assert_eq!(h.state().ui.connection.id.as_deref(), Some(id.as_str()));
+    h.state_mut().dialogs.open = None;
+    new(h.state_mut(), "Stand-in", "https://gis.example.org/api");
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("doesn't end in /api").is_none(), "one to choose is there");
+}
+
+/// The layer list has feature layers only, and says so on a map with something else.
+#[test]
+fn the_layer_list_says_what_it_leaves_out() {
+    let why = "Only feature layers can be published here, so rasters and tables aren't listed.";
+    for (file, data) in [("staff.csv", "name\nAda\n"), ("grid.asc", "ncols 2\nnrows 2\nxllcorner 0\nyllcorner 0\ncellsize 1\n1 2\n3 4\n")] {
+        let mut h = harness();
+        let app = h.state_mut();
+        while let Some(id) = app.session.map().layers.iter().find(|l| l.is_raster()).map(|l| l.id) {
+            app.session.run("layer.remove", &json!({"layer": id})).unwrap();
+        }
+        app.session.project.tables.clear();
+        app.run("ui.pane.geolens", json!({"open": true})).unwrap();
+        h.run_steps(2);
+        assert!(h.query_by_label(why).is_none());
+        h.state_mut().session.run("layer.addDataText", &json!({"fileName": file, "text": data})).unwrap();
+        h.run_steps(2);
+        assert!(h.query_by_label(why).is_some(), "{file}");
+    }
+}

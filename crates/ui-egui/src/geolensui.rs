@@ -741,6 +741,10 @@ fn choosers(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     if all.is_empty() {
         ui.label(RichText::new(tl!("The map has no feature layer to publish.")).weak());
     }
+    if app.session.map().layers.iter().any(rustgis_engine::map::Layer::is_raster) || !app.session.project.tables.is_empty() {
+        let text = tl!("Only feature layers can be published here, so rasters and tables aren't listed.");
+        ui.add(egui::Label::new(RichText::new(text).small().color(t.text_dim)).wrap());
+    }
     ui.add_space(4.0);
     if let Some(place) = place(app) {
         details(app.ui.geolens.details.entry(place).or_default(), ui, t, width);
@@ -766,6 +770,18 @@ fn choosers(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         ui.label(RichText::new(address).small().weak());
     }
     if saved.is_empty() {
+        // One the user may take for the server's: the address without its /api.
+        let other = app.session.connections.connections.iter().rev().find(|c| c.kind == "ogcapi").map(|c| (c.id.clone(), c.name.clone()));
+        if let Some((id, name)) = other {
+            let text = i18n::fmt(
+                "The address of the connection {name} doesn't end in /api, as a GeoLens server's does. If it is one, add /api to the address.",
+                &[("name", &name)],
+            );
+            ui.add(egui::Label::new(text).wrap());
+            if ui.button(tl!("Edit Connection…")).clicked() {
+                edit_connection(app, &id);
+            }
+        }
         ui.add(
             egui::Label::new(
                 RichText::new(tl!(
