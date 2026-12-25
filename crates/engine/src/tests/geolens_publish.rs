@@ -4296,6 +4296,56 @@ fn a_map_publish_says_which_datasets_were_gone_and_made_again() {
     assert_eq!(gone(&mut s), [said(&s, &id)], "published by the map");
 }
 
+/// Deletes every dataset on the server, and has the next ones take new ids.
+#[cfg(not(target_arch = "wasm32"))]
+fn delete_datasets(server: &GeoLens) {
+    let datasets = &mut server.state.lock().unwrap().datasets;
+    let ids = datasets.len();
+    datasets.iter_mut().for_each(|(key, _)| *key = "deleted".into());
+    datasets.extend((0..ids).map(|n| ("deleted".into(), format!("deleted-{n}"))));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_dataset_made_again_by_a_map_publish_leaves_nothing_of_the_one_that_is_gone() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("map-datasets-replaced");
+    let (mut s, c) = session(&server, &d);
+    s.run("share.analyzeGeoLens", &json!({"connection": c, "layer": "pontos"})).unwrap();
+    s.run("project.save", &json!({"path": d.0.join("m.rgis")})).unwrap();
+    s.run("share.publishGeoLens", &json!({"connection": c, "layer": "pontos"})).unwrap();
+    analyze_map(&mut s, &c);
+    let held = |s: &Session| {
+        let item = geolens_items(s).remove(0);
+        (item.remote.unwrap().dataset_id, map_remote(s).datasets[0].id.clone(), item.path)
+    };
+    let first = held(&s).0.unwrap();
+    publish_map(&mut s, &c, json!({})).unwrap();
+    assert_eq!(held(&s).0.as_ref(), Some(&first), "the same dataset");
+
+    delete_datasets(&server);
+    publish_map(&mut s, &c, json!({})).unwrap();
+    let (id, on_map, link) = held(&s);
+    let id = id.unwrap();
+    assert!(id != first && on_map.as_ref() == Some(&id), "{first}, then {id} and {on_map:?}");
+    assert!(link.ends_with(&format!("/datasets/{id}")), "{link}");
+
+    // The new one's id isn't known when its import can't be followed; the old one's is no longer it.
+    delete_datasets(&server);
+    server.state.lock().unwrap().statuses = vec!["not_found"];
+    publish_map(&mut s, &c, json!({})).unwrap_err();
+    assert_eq!(held(&s), (None, None, String::new()));
+
+    // An update that can't be followed is still of the same dataset.
+    publish_map(&mut s, &c, json!({"update": true})).unwrap();
+    let before = held(&s);
+    assert!(before.0.is_some());
+    server.state.lock().unwrap().statuses = vec!["not_found"];
+    publish_map(&mut s, &c, json!({})).unwrap_err();
+    assert_eq!(held(&s), before);
+}
+
 /// The project's tables are on no map, so Analyze and the answer say they stay behind; the notes
 /// GeoLens keeps with the map don't name them.
 #[cfg(not(target_arch = "wasm32"))]

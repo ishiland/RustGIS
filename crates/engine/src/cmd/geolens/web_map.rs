@@ -1102,6 +1102,18 @@ fn checked(answer: &Value, dry_run: bool, keys: &[&str], map: Option<&str>) -> R
     Ok((datasets, map))
 }
 
+/// A dataset GeoLens took, or may have taken.
+struct Taken {
+    key: String,
+    /// The layer's name.
+    layer: String,
+    /// Its id and page, once known.
+    dataset: Option<String>,
+    link: Option<String>,
+    /// Whether GeoLens made it: one the key had before is gone, and its id and page go with it.
+    created: bool,
+}
+
 /// What a publish leaves on the map's item, and on the items of its layers whose datasets it
 /// sends, once the server may have taken it.
 struct Record {
@@ -1112,8 +1124,7 @@ struct Record {
     map: String,
     /// The session's project when the publish began.
     opened: u64,
-    /// Each dataset sent, by key, with its id once known and its layer's name.
-    datasets: Vec<(String, Option<String>, String)>,
+    datasets: Vec<Taken>,
     /// The layers read from the server that the map shows, once the map is sent.
     refs: Vec<u32>,
     /// The items of layers published on their own, by id and key.
@@ -1122,22 +1133,36 @@ struct Record {
     exported: Vec<Then>,
 }
 
+impl Taken {
+    /// The id to keep for the dataset, which was `before`.
+    fn id_after(&self, before: Option<String>) -> Option<String> {
+        self.dataset.clone().or(before.filter(|_| !self.created))
+    }
+}
+
 impl Record {
     /// Marks the items as sent, whichever project they are in: their keys say they are the ones.
     /// None when the map's item is gone.
     fn mark<'a>(&self, s: &'a mut Session) -> Option<&'a mut SharedItem> {
         for (id, key) in &self.layers {
-            let Some((_, dataset, _)) = self.datasets.iter().find(|(k, ..)| k == key) else { continue };
-            if let Some(r) = mark_sent(s, *id, key, &self.project, &self.connection).and_then(|i| i.remote.as_mut()) {
-                r.dataset_id = dataset.clone().or(r.dataset_id.take());
+            let Some(d) = self.datasets.iter().find(|d| d.key == *key) else { continue };
+            let Some(i) = mark_sent(s, *id, key, &self.project, &self.connection) else { continue };
+            if d.created {
+                i.path.clear();
+            }
+            if let Some(link) = &d.link {
+                i.path.clone_from(link);
+            }
+            if let Some(r) = i.remote.as_mut() {
+                r.dataset_id = d.id_after(r.dataset_id.take());
             }
         }
         let item = mark_sent(s, self.id, &self.key, &self.project, &self.connection)?;
-        for (key, dataset, layer) in &self.datasets {
-            if let Some(d) = item.remote.as_mut().and_then(|r| r.datasets.iter_mut().find(|d| d.key == *key)) {
+        for taken in &self.datasets {
+            if let Some(d) = item.remote.as_mut().and_then(|r| r.datasets.iter_mut().find(|d| d.key == taken.key)) {
                 d.sent = true;
-                d.id = dataset.clone().or(d.id.take());
-                d.layer.clone_from(layer);
+                d.id = taken.id_after(d.id.take());
+                d.layer.clone_from(&taken.layer);
             }
         }
         for d in item.remote.iter_mut().flat_map(|r| &mut r.datasets).filter(|d| d.key.is_empty() && self.refs.contains(&d.layer_id)) {
@@ -1588,7 +1613,7 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
         let mut stop: Option<String> = None;
         let refs = || shows.iter().filter(|(_, s)| matches!(s, Shows::Dataset(_))).map(|(id, _)| *id).collect::<Vec<u32>>();
         if !datasets.is_empty() {
-            let all = |sent: &[Sent]| sent.iter().map(|u| (u.key.clone(), None, u.layer.clone())).collect::<Vec<_>>();
+            let maybe = |u: &Sent| Taken { key: u.key.clone(), layer: u.layer.clone(), dataset: None, link: None, created: false };
             let (applied, first_map) = match apply(&apply_url, &manifest(false, true)) {
                 Err(e) if refused_status(&e) => {
                     cancel_all(&sent);
@@ -1598,7 +1623,7 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
                     Ok(results) => results,
                     // The server may have taken it, so its uploads are left to it.
                     Err(e) => {
-                        (record.datasets, record.refs) = (all(&sent), refs());
+                        (record.datasets, record.refs) = (sent.iter().map(maybe).collect(), refs());
                         return Ok(record.stopped(notes, super::unconfirmed(e)));
                     }
                 },
@@ -1685,8 +1710,14 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
                         u.layer
                     ));
                 }
-                record.datasets.push((u.key.clone(), dataset.clone(), u.layer.clone()));
                 let link = dataset.as_deref().and_then(|d| page(&server, d, entry.pointer("/links/page").and_then(Value::as_str)));
+                record.datasets.push(Taken {
+                    key: u.key.clone(),
+                    layer: u.layer.clone(),
+                    dataset: dataset.clone(),
+                    link: link.clone(),
+                    created: action == "create",
+                });
                 rows.push(
                     json!({"layer": u.layer, "datasetKey": u.key, "status": status, "datasetId": dataset, "link": link, "bytes": u.bytes, "features": u.features, "filtered": u.filtered}),
                 );
