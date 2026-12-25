@@ -17,6 +17,9 @@ const POINTS: &str = r#"{"type":"FeatureCollection","features":[
 {"type":"Feature","properties":{"n":1,"name":"a"},"geometry":{"type":"Point","coordinates":[1,1]}},
 {"type":"Feature","properties":{"n":2,"name":"b"},"geometry":{"type":"Point","coordinates":[2,2]}}]}"#;
 
+/// A manifest to publish, not only to check.
+const APPLIED: &str = "applied";
+
 /// A request the stand-in was sent.
 #[derive(Clone, Debug)]
 struct Asked {
@@ -58,7 +61,7 @@ struct Behaviour {
     untold_job_warnings: usize,
     /// Take no FlatGeobuf, only GeoPackages.
     only_gpkg: bool,
-    /// Answer requests to this path with this status and this body.
+    /// Answer requests to this path (or `APPLIED`) with this status and this body.
     instead: Option<(&'static str, u16, Value)>,
 }
 
@@ -167,7 +170,9 @@ fn answer(asked: &Asked, st: &mut State, be: &Behaviour) -> (u16, String) {
     if asked.key.as_deref() != Some(KEY) {
         return (401, json!({"type": "about:blank", "title": "Unauthorized", "status": 401, "detail": "Not authenticated"}).to_string());
     }
-    if let Some((_, status, body)) = be.instead.as_ref().filter(|(path, ..)| *path == asked.path) {
+    if let Some((_, status, body)) = be.instead.as_ref().filter(|(path, ..)| {
+        *path == asked.path || (*path == APPLIED && asked.path.ends_with("/manifest/apply") && asked.json()["dry_run"] == false)
+    }) {
         return (*status, body.to_string());
     }
     let job = |n: usize| format!("00000000-0000-4000-8000-{n:012}");
@@ -1817,7 +1822,7 @@ fn geolens_says_what_is_wrong_with_the_login_instead_of_the_servers_answer() {
     // Answered as to someone without a login.
     instead(Some((caps, 200, json!({"publish_contract": 2, "me": null}))));
     assert_eq!(s.run("share.analyzeGeoLens", &json!({"connection": c})).unwrap_err(), refused);
-    for path in [caps, upload, apply] {
+    for path in [caps, upload, apply, APPLIED] {
         instead(Some((path, 401, problem(401, json!("Not authenticated")))));
         assert_eq!(s.run("share.publishGeoLens", &json!({"connection": c})).unwrap_err(), refused, "{path}");
         instead(Some((path, 403, problem(403, json!("Uploads are \"closed\"\ntoday")))));
