@@ -610,6 +610,16 @@ pub(super) fn analyze_work(s: &Session, p: &Value) -> Result<Work, String> {
         if m.thumbnail.as_deref().is_some_and(|t| !t.trim().is_empty()) && !(republish && caps.publish_only) {
             notes.push(format!("{}: its own thumbnail is sent, with whatever layers it shows", m.name));
         }
+        let zooms = ["/min_zoom", "/max_zoom", "/label_config/minZoom", "/label_config/maxZoom"];
+        if plan.entry["layers"]
+            .as_array()
+            .is_some_and(|l| l.iter().any(|l| zooms.iter().any(|z| l.pointer(z).is_some_and(Value::is_number))))
+        {
+            notes.push(format!(
+                "{}: scale limits are published as web map zooms, which stand for those scales at the equator and for closer ones away from it: at 60 degrees north or south, a limit of 1:100,000 takes effect at 1:50,000",
+                m.name
+            ));
+        }
         if !plan.loss.is_empty() {
             notes.push(format!(
                 "{}: the parts listed as left out or drawn differently are sent with their layers' names, and GeoLens writes them in the map's notes",

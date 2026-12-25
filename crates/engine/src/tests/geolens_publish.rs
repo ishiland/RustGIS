@@ -4245,3 +4245,27 @@ fn a_map_publish_says_the_projects_tables_stay_behind() {
     assert_eq!(said, [true, true], "Analyze says it, then Publish, neither as a loss of the map's");
     assert!(server.applied().iter().all(|m| !m.to_string().contains("staff")), "{:?}", server.applied());
 }
+
+/// A zoom stands for a scale at the equator only, which Analyze says of a map with a scale limit.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_map_analyze_says_a_scale_limit_shifts_with_latitude() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("map-scales");
+    let (mut s, c) = map_session(&server, &d);
+    let mut said = |s: &mut Session| {
+        let mark = s.notice_mark();
+        analyze_map(s, &c);
+        s.notices_since(mark).iter().filter(|n| n.text.contains("at the equator")).count()
+    };
+    assert_eq!(said(&mut s), 0);
+    s.map_mut().layers[0].min_scale = Some(100_000.0);
+    assert_eq!(said(&mut s), 1, "a layer's");
+    let l = &mut s.map_mut().layers[0];
+    l.min_scale = None;
+    l.labels.enabled = true;
+    l.labels.default.field = "name".into();
+    l.labels.default.max_scale = Some(5_000.0);
+    assert_eq!(said(&mut s), 1, "its labels'");
+}

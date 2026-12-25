@@ -452,6 +452,9 @@ without the layer's definition query, which Analyze lists as a loss.
 
 The project's tables have no geometry and aren't published: Analyze and Publish name them.
 
+Scale limits go as web map zooms, which stand for those scales at the equator. At 60 degrees north or
+south, a limit of 1:100,000 takes effect at 1:50,000.
+
 A map or dataset deleted in GeoLens is made again by the next publish, at a new address, and Publish
 says so.
 
