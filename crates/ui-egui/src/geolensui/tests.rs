@@ -42,6 +42,8 @@ enum ApplyReply {
         dry_run: bool,
     },
     ConflictingResults,
+    /// A refusal that says it answers a dry run.
+    DryRunRefusal,
 }
 
 /// A GeoLens of its own, its API at `/api`.
@@ -173,6 +175,10 @@ fn answer(line: &str, key: Option<&str>, body: &[u8], st: &mut Server) -> (u16, 
                     Some(ApplyReply::ConflictingResults) => {
                         let refusal = json!({"dataset_key": key, "action": "error"});
                         return (200, json!({"accepted": true, "dry_run": false, "results": [entry, refusal]}).to_string());
+                    }
+                    Some(ApplyReply::DryRunRefusal) => {
+                        entry["action"] = json!("error");
+                        return (200, json!({"accepted": false, "dry_run": true, "results": [entry]}).to_string());
                     }
                     None => {}
                 }
@@ -482,6 +488,34 @@ fn edits_hide_the_previous_preview_and_warning_without_replacing_the_item() {
     assert!(server.applied().is_empty());
 }
 
+/// Analyze and Publish both say what the upload changes; the pane lists it once.
+#[test]
+fn a_loss_said_by_analyze_and_publish_is_listed_once() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness();
+    ready(&mut h, &server);
+    choose_connection(&mut h);
+    h.state_mut().session.run("edit.addField", &json!({"layer": "Cities", "name": "founded", "type": "date"})).unwrap();
+    // In the pane: the window's own notice of it is elsewhere.
+    let listed = |h: &Harness<'static, RustGisApp>| {
+        let pane = h.get_by_label("GeoLens connection").rect().left() - 20.0;
+        h.query_all_by_label_contains("at midnight UTC, as FlatGeobuf").filter(|n| n.rect().left() > pane).count()
+    };
+    click(&mut h, "Analyze");
+    assert_eq!(listed(&h), 1);
+    h.state_mut().session.run("project.save", &json!({"path": dir.path().join("dates.rgis")})).unwrap();
+    click(&mut h, "Publish");
+    assert!(h.query_by_label("Copy Link").is_some());
+    assert_eq!(listed(&h), 1);
+    // Without Analyze's summary, the publish itself says it.
+    h.state_mut().session.run("edit.setValue", &json!({"layer": "Cities", "field": "pop_max", "row": 0, "value": 1})).unwrap();
+    h.run_steps(2);
+    assert!(h.query_by_label("What was published").is_none());
+    assert_eq!(listed(&h), 1);
+}
+
 #[test]
 fn renaming_the_layer_drops_the_warning_but_not_a_finished_publish() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
@@ -588,6 +622,7 @@ fn a_contradictory_apply_cannot_confirm_a_publish() {
     assert_unconfirmed(ApplyReply::Flags { accepted: true, dry_run: true });
     assert_unconfirmed(ApplyReply::Flags { accepted: false, dry_run: false });
     assert_unconfirmed(ApplyReply::ConflictingResults);
+    assert_unconfirmed(ApplyReply::DryRunRefusal);
 }
 
 #[test]

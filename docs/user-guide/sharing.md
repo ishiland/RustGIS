@@ -384,8 +384,11 @@ before the answer came, its item doesn't record that. A connection added or chan
 project opened, while the server works doesn't turn a publish it accepted into a failure.
 
 FlatGeobuf has no date type, so a date field arrives as a date and time at midnight UTC. Analyze
-names those fields in one notice (`publish.dates`), which doesn't stop the publish. When the server
-takes no FlatGeobuf, RustGIS sends a GeoPackage, which keeps a date a date, and there is no notice.
+and Publish each name those fields in one notice
+([`changed.date-type`](loss-codes.md#changed.date-type)), which doesn't stop the publish. With
+`--strict`, run Analyze first: a [strict](../cli.md#strict-runs) Publish stops only after the
+dataset is on the server. `--allow changed.date-type` accepts the change. When the server takes no
+FlatGeobuf, RustGIS sends a GeoPackage, which keeps a date a date, and there is no notice.
 
 Errors RustGIS finds itself carry a code of its own, such as `publish.scope` or `publish.size`;
 codes such as `A053` come from GeoLens.

@@ -1257,20 +1257,22 @@ fn geolens_refuses_an_item_two_layers_of_one_name_and_id_could_have() {
     assert_eq!(s.run("share.analyzeGeoLens", &named).unwrap()["datasetKey"], first["datasetKey"]);
 }
 
-/// FlatGeobuf has no date type: Analyze says once which fields change, and Publish goes ahead.
+/// FlatGeobuf has no date type: Analyze and Publish each say once which fields change, as a loss.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn geolens_analyze_names_the_date_fields_flatgeobuf_changes() {
+fn geolens_names_the_date_fields_flatgeobuf_changes() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let server = GeoLens::new();
     let d = dir("dates");
     let (mut s, c) = session(&server, &d);
-    let said = |s: &mut Session, layer: &str| -> Vec<String> {
+    let code = rustgis_data::loss::LossCode::ChangedDateType;
+    let said = |s: &mut Session, command: &str, layer: &str| -> Vec<String> {
         let mark = s.notice_mark();
-        s.run("share.analyzeGeoLens", &json!({"connection": c, "layer": layer})).unwrap();
-        s.notices_since(mark).iter().filter(|n| n.text.contains("(publish.dates)")).map(|n| n.text.clone()).collect()
+        s.run(command, &json!({"connection": c, "layer": layer})).unwrap();
+        s.notices_since(mark).iter().filter(|n| n.loss() == Some(code)).map(|n| n.text.clone()).collect()
     };
-    assert_eq!(said(&mut s, "pontos"), Vec::<String>::new());
+    let (analyze, publish) = ("share.analyzeGeoLens", "share.publishGeoLens");
+    assert_eq!(said(&mut s, analyze, "pontos"), Vec::<String>::new());
     let dated = d.0.join("dated.geojson");
     std::fs::write(
         &dated,
@@ -1282,17 +1284,14 @@ fn geolens_analyze_names_the_date_fields_flatgeobuf_changes() {
     for f in &mut s.map_mut().layers.iter_mut().find(|l| l.name == "dated").unwrap().dataset.fields {
         f.ty = if f.name == "seen" { rustgis_data::FieldType::DateTime } else { rustgis_data::FieldType::Date };
     }
-    assert_eq!(
-        said(&mut s, "dated"),
-        [
-            "dated: 2 date fields arrive as a date and time at midnight UTC, as FlatGeobuf has no date type: 'built', 'closed' (publish.dates)"
-        ]
-    );
+    let changed = ["dated: 2 date fields arrive as a date and time at midnight UTC, as FlatGeobuf has no date type: 'built', 'closed'"];
+    assert_eq!(said(&mut s, analyze, "dated"), changed);
     s.run("project.save", &json!({"path": d.0.join("dates.rgis")})).unwrap();
-    s.run("share.publishGeoLens", &json!({"connection": c, "layer": "dated"})).unwrap();
+    assert_eq!(said(&mut s, publish, "dated"), changed);
     assert_eq!(server.applied().len(), 1);
     server.behaviour.lock().unwrap().only_gpkg = true;
-    assert_eq!(said(&mut s, "dated"), Vec::<String>::new(), "a GeoPackage keeps dates");
+    assert_eq!(said(&mut s, analyze, "dated"), Vec::<String>::new(), "a GeoPackage keeps dates");
+    assert_eq!(said(&mut s, publish, "dated"), Vec::<String>::new());
 }
 
 #[cfg(not(target_arch = "wasm32"))]

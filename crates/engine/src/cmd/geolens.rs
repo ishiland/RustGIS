@@ -500,8 +500,11 @@ mod desktop {
             ));
         }
         let exported = format!("Exported {full}");
-        let notes: Notes =
+        let mut notes: Notes =
             wrote.notes.into_iter().filter(|n| n.text != exported).map(|n| n.map_text(|t| t.replace(&full, &name))).collect();
+        if ext == "fgb" {
+            notes.extend(dates_note(&plan.layer.name, &plan.layer.dataset.fields));
+        }
         let count = |key: &str| wrote.answer.get(key).and_then(Value::as_u64).unwrap_or(0);
         Ok(Exported {
             bytes: std::fs::metadata(&path).map_err(|e| format!("{name}: {e}"))?.len(),
@@ -531,15 +534,16 @@ mod desktop {
         }
     }
 
-    /// What Analyze says of the date fields a FlatGeobuf upload changes. None without any.
-    pub(super) fn dates_note(layer: &str, fields: &[rustgis_data::Field]) -> Option<String> {
+    /// What a FlatGeobuf upload does to date fields. None without any.
+    pub(super) fn dates_note(layer: &str, fields: &[rustgis_data::Field]) -> Option<Note> {
         let dates = fields.iter().filter(|f| f.ty == rustgis_data::FieldType::Date);
         let dates: Vec<String> = dates.map(|f| format!("'{}'", rustgis_data::loss::shown(&f.name))).collect();
         let what = if dates.len() == 1 { "1 date field arrives".to_string() } else { format!("{} date fields arrive", dates.len()) };
         (!dates.is_empty()).then(|| {
-            format!(
-                "{layer}: {what} as a date and time at midnight UTC, as FlatGeobuf has no date type: {} (publish.dates)",
-                at_most(dates, 20, "field(s)").join(", ")
+            let listed = at_most(dates, 20, "field(s)").join(", ");
+            Note::loss(
+                rustgis_data::loss::LossCode::ChangedDateType,
+                format!("{layer}: {what} as a date and time at midnight UTC, as FlatGeobuf has no date type: {listed}"),
             )
         })
     }
@@ -578,9 +582,6 @@ mod desktop {
             let fields: Vec<Value> =
                 plan.layer.dataset.fields.iter().map(|f| json!({"name": f.name, "type": f.ty.label(), "alias": f.alias})).collect();
             notes.push(format!("{layer}: fields hidden in the attribute table are published too"));
-            if caps.ext == "fgb" {
-                notes.extend(dates_note(&layer, &plan.layer.dataset.fields).map(Note::plain));
-            }
             if exported.features == 0 {
                 notes.push(Note::plain(format!("{layer} has no features with a shape to publish (publish.empty)")));
             }
@@ -904,6 +905,10 @@ mod desktop {
             .filter(|e| e.get("dataset_key").and_then(Value::as_str) == Some(key))
             .ok_or("GeoLens did not return exactly one result for this dataset")?;
         match entry.get("action").and_then(Value::as_str) {
+            // A real refusal isn't accepted, so only what it answers is checked.
+            Some("error") if v.get("dry_run").and_then(Value::as_bool) != Some(dry_run) => {
+                Err("GeoLens answered with an error, but not to the request sent: its dry_run doesn't match.".into())
+            }
             Some("error") => Ok(entry.clone()),
             Some("create" | "update" | "skip" | "blocked") => {
                 if v.get("dry_run").and_then(Value::as_bool) != Some(dry_run) || v.get("accepted").and_then(Value::as_bool) != Some(true) {
