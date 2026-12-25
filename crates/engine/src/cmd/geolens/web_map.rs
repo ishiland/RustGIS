@@ -1172,7 +1172,8 @@ impl Record {
 }
 
 /// The datasets of `rows` GeoLens took and how each one's import ended, as a sentence of the error
-/// of a publish that stopped part way; empty when it took none.
+/// of a publish that stopped part way; empty when it took none. Those that didn't end well come
+/// first, so that the cut leaves out the others before them.
 fn what_went(rows: &[Value]) -> String {
     let ended = |r: &Value| match r["status"].as_str() {
         Some("pending") => "still importing",
@@ -1187,6 +1188,8 @@ fn what_went(rows: &[Value]) -> String {
     if rows.is_empty() {
         return String::new();
     }
+    let mut rows: Vec<&Value> = rows.iter().collect();
+    rows.sort_by_key(|r| matches!(ended(r), "created" | "unchanged" | "updated"));
     let datasets = rows.iter().map(|r| format!("{} ({})", r["layer"].as_str().unwrap_or(""), ended(r))).collect();
     format!("Sent: {}. ", at_most(datasets, 20, "dataset(s)").join(", "))
 }

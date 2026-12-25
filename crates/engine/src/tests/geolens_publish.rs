@@ -2791,6 +2791,31 @@ fn a_map_publish_that_stops_part_way_is_marked_as_sent_and_finished_by_the_next(
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn a_stopped_map_publish_names_a_failed_import_before_the_ones_it_leaves_out() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("map-stop-many");
+    let (mut s, c) = map_session(&server, &d);
+    for n in 0..20 {
+        add_layer(&mut s, &d, &format!("more{n}"), POINTS);
+    }
+    let analyzed = analyze_map(&mut s, &c);
+    let layers: Vec<&str> = analyzed["layers"].as_array().unwrap().iter().map(|l| l["name"].as_str().unwrap()).collect();
+    assert_eq!(layers.len(), 22);
+    let mut statuses = vec!["complete"; 21];
+    statuses.push("failed");
+    server.state.lock().unwrap().statuses = statuses;
+    let error = publish_map(&mut s, &c, json!({})).unwrap_err();
+    // Only the sentence about what was sent: the failure is also among the problems before it.
+    let sent = error.split_once("Sent: ").unwrap().1.split_once(". ").unwrap().0;
+    let mut said = vec![format!("{} (import failed)", layers[21])];
+    said.extend(layers[..19].iter().map(|l| format!("{l} (created)")));
+    said.push("2 more dataset(s) not shown".into());
+    assert_eq!(sent, said.join(", "), "{error}");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn a_map_publish_with_an_import_that_cant_be_confirmed_says_so_first() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let server = GeoLens::new();
