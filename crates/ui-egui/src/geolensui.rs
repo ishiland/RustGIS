@@ -502,14 +502,10 @@ fn refused(command: &'static str, e: &str, unsaved: bool, key: &Key) -> Outcome 
 
 /// The parameters and commands the engine's messages name for a script, and the pane's own words for
 /// them, replaced in this order once each `"item": <id>` is out.
-const FOR_SCRIPTS: [(&str, &str); 14] = [
+const FOR_SCRIPTS: [(&str, &str); 13] = [
     (" (share.analyzeGeoLens with \"asNew\": true, then share.publishGeoLens with the \"item\" it answers)", ""),
     (
         "; name the item to publish to its dataset, or publish this layer as new (\"asNew\": true), then name its item",
-        ". Choose Publish as New to give this layer a dataset of its own",
-    ),
-    (
-        "; name it to publish to its dataset, or publish this layer as new (\"asNew\": true), then name its item",
         ". Choose Publish as New to give this layer a dataset of its own",
     ),
     ("; name the item of the map whose dataset to publish to, or publish this layer as new (\"asNew\": true), then name its item", ""),

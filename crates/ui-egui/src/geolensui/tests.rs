@@ -2174,25 +2174,3 @@ fn the_import_is_named_while_the_server_works() {
     wait_landed(&mut h, "Publish");
     assert!(h.query_by_label("Published").is_some());
 }
-
-/// A renamed layer with an item of its own, on a map published again as new: the pane names its
-/// button for a dataset of the layer's own.
-#[test]
-fn a_renamed_layer_asked_for_its_own_item_is_told_the_panes_way_out() {
-    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let server = GeoLens::new();
-    let mut h = harness();
-    let c = ready(&mut h, &server);
-    choose_connection(&mut h);
-    for p in [json!({"target": "webMap"}), json!({"layer": "Cities"}), json!({"target": "webMap", "asNew": true})] {
-        let mut p = p;
-        p["connection"] = json!(c);
-        h.state_mut().session.run("share.analyzeGeoLens", &p).unwrap();
-    }
-    h.state_mut().session.run("layer.rename", &json!({"layer": "Cities", "name": "Towns"})).unwrap();
-    h.run_steps(2);
-    click(&mut h, "Analyze");
-    let said = shown(&h);
-    assert_words(&said);
-    assert!(said.contains("(Cities) is its own. Choose Publish as New to give this layer a dataset of its own"), "{said}");
-}
