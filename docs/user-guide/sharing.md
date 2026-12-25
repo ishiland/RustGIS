@@ -493,7 +493,9 @@ layer leaves the GeoLens map for the new one.
 Publishing again updates the same map and datasets, found by their keys, so a map renamed in RustGIS
 keeps its GeoLens map, which takes the new name. A copy of the map publishes as a map of its own. The
 item of a deleted map belongs to no map until Undo brings the map back, or until Analyze names it for
-another map with `"item"`.
+another map with `"item"`. A map that one step (a task or a script) first analyzed and then removed
+comes back with Undo, but its item doesn't belong to it: name the item in Analyze before you publish
+the map again.
 
 A republish stops, with nothing published, at:
 
