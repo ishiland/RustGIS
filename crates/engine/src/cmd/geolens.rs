@@ -39,6 +39,8 @@ pub(super) const PUBLISH_COMMAND: &str = "share.publishGeoLens";
 pub const STOPPED_AT_WARNINGS: &str = "Nothing was published: the server warns. ";
 /// The kind of a map's shared item published to GeoLens.
 pub(crate) const MAP_KIND: &str = "geolensMap";
+/// How the error of a login GeoLens doesn't take begins: the connection's API key is the way out.
+pub const LOGIN: &str = "(publish.login) ";
 const DESKTOP: &str =
     "publishing to GeoLens runs in the desktop app, the command line and Python; the browser can't write the file it uploads";
 const ANALYZE: &str = r#"{"layer"?: name|id, webLayer only (default: the active layer), "connection": "a saved GeoLens connection's id or name: an OGC API connection to the server's /api address, its API key in the X-Api-Key header", "item"?: "a GeoLens shared item's id (default: the layer's or map's one on that server; needed when two layers or two of its items share the name). For a layer that only its map published, a map's item picks that map's dataset", "asNew"?: "true: record a new item with new keys, leaving the earlier one; while both exist, publishes name the item", "target"?: "webLayer" (default: one layer, as a dataset) | "webMap" (a map: its feature and raster layers, their order, groups and styles); a parameter marked as one target's only is refused with the other, "map"?: "webMap only: the map's name (default: the active map)", "includeHidden"?: [webMap only: names or ids of layers switched off on the map that a publish sends too (default: hidden layers are left out, but those this map's publish has sent before)]} → what would be published: features, those the definition query leaves out, fields, format, crs, bytes against the server's limit. Reads the server's capabilities and exports the layer to a temporary file; nothing of the layer is sent. Records the layer's shared item and the dataset key its publishes send. For webMap: each layer with its fields, definition query, whether it is hidden or left out and whether its dataset is made or updated, the layers a republish takes off the map, the map's manifest entry, and what doesn't carry over (loss); nothing is exported or sent"#;
@@ -82,14 +84,27 @@ pub(super) fn unconfirmed(why: String) -> String {
 /// Opens the connection's login as a request to it would (reading one saved on this computer),
 /// then runs the export where it is called. The app opens it before starting the export.
 fn run(s: &mut Session, p: &Value, command: &str) -> CmdResult {
+    open_login(s, p)?;
+    super::exports::write_here(s, p, command)
+}
+
+/// Opens the login of the connection `p` names, saying how to give a key it hasn't got.
+pub fn open_login(s: &mut Session, p: &Value) -> Result<(), String> {
+    use crate::service_logins::{LOGGED_OUT, REQUIRED, is_service, request};
     if let Some(c) = ps(p, "connection").and_then(|key| s.connections.find(key)).cloned()
-        && crate::service_logins::is_service(&c)
+        && is_service(&c)
         && !c.auth.is_empty()
         && !s.downloads_files()
     {
-        crate::service_logins::request(s, Some(&c.id), &c.address)?;
+        request(s, Some(&c.id), &c.address).map_err(|e| match e.as_str() {
+            REQUIRED | LOGGED_OUT => format!(
+                "{LOGIN}The connection {} has no API key to send. Edit the connection, enter a GeoLens API key and save it (connection.login).",
+                c.name
+            ),
+            _ => e,
+        })?;
     }
-    super::exports::write_here(s, p, command)
+    Ok(())
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -502,7 +517,7 @@ mod desktop {
     /// Reads the server's capabilities: refused when it speaks another publish contract, or the
     /// login can't upload.
     pub(super) fn capabilities(bound: &str) -> Result<Capabilities, String> {
-        let fetched = cache::download_blocking_with_origin(bound)?;
+        let fetched = cache::download_blocking_with_origin(bound).map_err(refused_request)?;
         let v: Value = serde_json::from_slice(&fetched.bytes)
             .map_err(|_| "the server's capabilities aren't JSON: is the connection's address a GeoLens server's /api?".to_string())?;
         match v.get("publish_contract").and_then(Value::as_u64) {
@@ -516,10 +531,7 @@ mod desktop {
                 return Err(format!("the server is too old to publish to, or isn't GeoLens: it doesn't speak publish contract {CONTRACT}"));
             }
         }
-        let me = v
-            .get("me")
-            .filter(|m| m.is_object())
-            .ok_or("the server didn't recognise the connection's login: check its API key (publish.login)")?;
+        let me = v.get("me").filter(|m| m.is_object()).ok_or_else(bad_key)?;
         if let Some(scope) = me.pointer("/key/scope").and_then(Value::as_str)
             && !matches!(scope, "publish" | "full")
         {
@@ -566,6 +578,34 @@ mod desktop {
             tif: takes("tif") || takes("tiff"),
             publish_only: me.get("key").is_some_and(|k| k.get("scope").and_then(Value::as_str) == Some("publish")),
         })
+    }
+
+    /// The server doesn't know the connection's login.
+    fn bad_key() -> String {
+        format!(
+            "{}GeoLens didn't accept the connection's API key: it may be missing, mistyped, expired or revoked. Edit the connection, enter a working key and save it (connection.login).",
+            super::LOGIN
+        )
+    }
+
+    /// The error `e` of a request as the user is told it: a refused login as [`bad_key`], another
+    /// refusal by the reason in the server's answer instead of the answer itself.
+    fn refused_request(e: String) -> String {
+        let Some(status) = cache::http_status(&e) else { return e };
+        if status == 401 {
+            return bad_key();
+        }
+        // The answer comes without its braces and brackets, so a list's first word looks like a text.
+        let reason = e.split_once("\"detail\":").and_then(|(_, rest)| {
+            let mut read = serde_json::Deserializer::from_str(rest).into_iter::<String>();
+            let reason = read.next()?.ok()?;
+            let after = rest.get(read.byte_offset()..)?.trim_start();
+            (after.is_empty() || after.starts_with(',')).then_some(reason)
+        });
+        match reason {
+            Some(reason) => format!("GeoLens refused the request: {} (http status {status})", one_line(&reason, 1000)),
+            None => e,
+        }
     }
 
     /// A folder of its own in the system's temporary folder, removed with what it holds when dropped.
@@ -706,6 +746,29 @@ mod desktop {
         }
     }
 
+    /// The most fields of a dataset GeoLens takes titles for.
+    const MAX_TITLED: usize = 500;
+    /// The most characters of a title GeoLens takes.
+    const MAX_TITLE: usize = 500;
+
+    /// The aliases of `fields` as the manifest's `attributes`, the titles GeoLens shows for them, and
+    /// what to say when it doesn't take them all.
+    pub(super) fn titles(fields: &[rustgis_data::Field]) -> (Vec<Value>, Option<String>) {
+        let mut titles: Vec<Value> = fields
+            .iter()
+            .filter_map(|f| {
+                let alias: String = f.alias.as_deref()?.trim().chars().map(on_one_line).take(MAX_TITLE).collect();
+                (!alias.is_empty() && alias != f.name).then(|| json!({"source_name": f.name, "title": alias}))
+            })
+            .collect();
+        let past = titles.len().saturating_sub(MAX_TITLED);
+        titles.truncate(MAX_TITLED);
+        let left = (past > 0).then(|| {
+            format!("{past} field alias(es) aren't published, so GeoLens shows those fields' names: it takes {MAX_TITLED} for a dataset")
+        });
+        (titles, left)
+    }
+
     pub(super) fn analyze_work(s: &Session, p: &Value) -> Result<Work, String> {
         let map = super::web_map::is_map(p)?;
         check_parameters(p, false, map)?;
@@ -774,6 +837,7 @@ mod desktop {
             let fields: Vec<Value> =
                 plan.layer.dataset.fields.iter().map(|f| json!({"name": f.name, "type": f.ty.label(), "alias": f.alias})).collect();
             notes.push(format!("{layer}: fields hidden in the attribute table are published too"));
+            notes.extend(titles(&plan.layer.dataset.fields).1.map(|left| Note::plain(format!("{layer}: {left}"))));
             if exported.features == 0 {
                 notes.push(Note::plain(format!("{layer} has no features with a shape to publish (publish.empty)")));
             }
@@ -1290,6 +1354,7 @@ mod desktop {
         let url = logins::inherit(bound, &format!("{api}/jobs/status/"));
         let body = json!({"job_ids": [job]}).to_string();
         let start = web_time::Instant::now();
+        rustgis_data::progress::wait("GeoLens is importing it…");
         let stopped = || rustgis_data::progress::check().is_err();
         loop {
             if stopped() {
@@ -1406,7 +1471,8 @@ mod desktop {
                 &logins::inherit(&plan.bound, &format!("{server}/ingest/upload")),
                 cache::Body::File { field: "file", name: &exported.name, path: &exported.path },
                 UPLOAD_WAIT,
-            )?;
+            )
+            .map_err(refused_request)?;
             drop(dir);
             let job = serde_json::from_slice::<Value>(&posted.bytes)
                 .ok()
@@ -1434,6 +1500,10 @@ mod desktop {
             if !tagged.is_empty() {
                 entry["metadata"] = json!({"tags": tagged});
             }
+            let (titled, untitled) = titles(&plan.layer.dataset.fields);
+            if !titled.is_empty() {
+                entry["attributes"] = json!(titled);
+            }
             let manifest = |dry_run: bool| {
                 json!({
                     "manifest_version": "2",
@@ -1449,7 +1519,9 @@ mod desktop {
             if caps.ext == "fgb" {
                 notes.extend(dates_note(&layer, date_fields(&plan.layer)));
             }
+            notes.extend(untitled.map(|left| Note::plain(format!("{layer}: {left}"))));
             let dry = match cache::post_named_blocking(&apply_url, cache::Body::Json(&manifest(true)), WAIT)
+                .map_err(refused_request)
                 .and_then(|a| entry_for(&a.bytes, &remote.dataset_key, true))
             {
                 Ok(entry) => entry,
@@ -1515,7 +1587,7 @@ mod desktop {
                 },
                 Err(e) if refused_status(&e) => {
                     cancel();
-                    return Err(e);
+                    return Err(refused_request(e));
                 }
                 // A gateway error or a lost answer can follow a successful apply. The job may own the upload.
                 Err(e) => return Ok(unconfirmed(e)),

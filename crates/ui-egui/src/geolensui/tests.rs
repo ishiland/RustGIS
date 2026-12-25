@@ -725,6 +725,7 @@ fn a_layer_two_maps_have_datasets_for_can_be_published_as_new() {
     assert!(h.query_by_label("Publish as New").is_none());
     click(&mut h, "Analyze");
     assert!(h.query_all_by_label_contains("each have their own dataset").next().is_some());
+    assert_words(&shown(&h));
     assert!(disabled(&h, "Publish"));
     click(&mut h, "Publish as New");
     h.state_mut().session.run("project.save", &json!({"path": dir.path().join("two.rgis")})).unwrap();
@@ -1459,6 +1460,7 @@ fn a_dataset_the_server_already_has_is_updated_after_a_yes() {
     h.run_steps(2);
     click(&mut h, "Publish");
     assert_eq!(server.applied().len(), 1, "nothing goes over the other copy's data unasked");
+    assert_words(&shown(&h));
     click(&mut h, "Update It…");
     assert!(h.query_by_label_contains("GeoLens already has this layer's dataset").is_some());
     click(&mut h, "Update It");
@@ -1949,4 +1951,226 @@ fn too_long_a_description_or_tag_is_refused_beside_its_field() {
     set(&mut h, "Large cities", "cities");
     click(&mut h, "Accept and Publish");
     assert_eq!(server.applied()[0]["datasets"][0]["description"], "Large cities");
+}
+
+/// What the pane shows of its last runs, as one text.
+fn shown(h: &Harness<'static, RustGisApp>) -> String {
+    let st = &h.state().ui.geolens;
+    let mut said: Vec<String> = st.report.iter().flat_map(|(_, r)| r.rows.iter().map(|r| r.text.clone())).collect();
+    match &st.outcome {
+        Some((_, super::Outcome::Refused { text, .. } | super::Outcome::Unconfirmed(text))) => said.push(text.clone()),
+        Some((_, super::Outcome::Stopped { warnings: rows, .. } | super::Outcome::Done { rows, .. })) => {
+            said.extend(rows.iter().map(|r| r.text.clone()));
+        }
+        None => {}
+    }
+    said.join("\n")
+}
+
+/// Nothing in `text` is a command or a parameter of one.
+fn assert_words(text: &str) {
+    for script in ["share.", "connection.login", "\"asNew\"", "\"item\"", "\"update\"", "\"accept\"", "(publish."] {
+        assert!(!text.contains(script), "{script}: {text}");
+    }
+}
+
+/// A connection without its API key, or with one the server refuses, is said in plain words, with
+/// a button to its settings; it is Analyze that failed, so nothing says "Not published".
+#[test]
+fn a_missing_or_refused_key_leads_to_the_connections_settings() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let mut h = harness();
+    let id = ready(&mut h, &server);
+    choose_connection(&mut h);
+    let refused = |h: &mut Harness<'static, RustGisApp>, said: &str| {
+        click(h, "Analyze");
+        assert!(h.query_by_label("Not analyzed").is_some() && h.query_by_label("Not published").is_none());
+        assert_eq!(shown(h), said);
+        assert!(h.query_by_label(said).is_some());
+        click(h, "Edit Connection…");
+        assert_eq!(h.state().dialogs.open, Some("editConnection"));
+        assert_eq!(h.state().ui.connection.id.as_deref(), Some(id.as_str()));
+        h.state_mut().dialogs.open = None;
+        h.run_steps(2);
+    };
+    h.state_mut().session.run("connection.login", &json!({"id": id, "apiKey": "wrong", "allowInsecure": true})).unwrap();
+    refused(
+        &mut h,
+        "GeoLens didn't accept the connection's API key: it may be missing, mistyped, expired or revoked. Edit the connection, enter a working key and save it.",
+    );
+    h.state_mut().session.run("connection.logout", &json!({"id": id})).unwrap();
+    refused(&mut h, "The connection Stand-in has no API key to send. Edit the connection, enter a GeoLens API key and save it.");
+}
+
+/// The engine's messages name commands and parameters for scripts; the pane says its own buttons.
+#[test]
+fn the_pane_names_its_buttons_and_no_command() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = analyzed(&server, &dir.path().join("p.rgis"));
+    server.state.lock().unwrap().refusal = Some(("A050", "The key is already in use."));
+    click(&mut h, "Publish");
+    let said = shown(&h);
+    assert_words(&said);
+    assert!(said.ends_with("The dataset key belongs to someone else's dataset: publish as new"), "{said}");
+    server.state.lock().unwrap().refusal = None;
+    click(&mut h, "Publish");
+
+    // Last published from another project: Publish says so in a line, and Analyze before it.
+    let elsewhere = |h: &mut Harness<'static, RustGisApp>| {
+        for i in &mut h.state_mut().session.project.shared {
+            i.remote.as_mut().unwrap().project = "/elsewhere/other.rgis".into();
+        }
+    };
+    elsewhere(&mut h);
+    h.state_mut().ui.geolens.report = None;
+    h.run_steps(2);
+    click(&mut h, "Publish");
+    assert_eq!(shown(&h), "This layer was last published to its dataset from /elsewhere/other.rgis, so nothing was sent.");
+    assert!(h.query_by_label("Update It…").is_some());
+    click(&mut h, "Analyze");
+    let said = shown(&h);
+    assert_words(&said);
+    assert!(said.contains("Publish asks before it updates that dataset from this project, and Publish as New makes another one"), "{said}");
+
+    // Its item is for a layer of another name, or for a map that is gone.
+    let source = |h: &mut Harness<'static, RustGisApp>, name: &str, map: &str| {
+        let i = &mut h.state_mut().session.project.shared[0];
+        i.source = name.into();
+        i.remote.as_mut().unwrap().map = map.into();
+        h.run_steps(2);
+    };
+    source(&mut h, "Towns", "Gone");
+    click(&mut h, "Analyze");
+    let said = shown(&h);
+    assert_words(&said);
+    assert!(said.contains("give this layer the item's name and choose Update Existing Dataset"), "{said}");
+    h.state_mut().session.project.shared.truncate(1);
+    source(&mut h, "Cities", "Gone");
+    click(&mut h, "Analyze");
+    let said = shown(&h);
+    assert_words(&said);
+    assert!(said.ends_with("choose Update Existing Dataset where the pane offers it, or Publish as New"), "{said}");
+    let shared = &mut h.state_mut().session.project.shared;
+    let mut twin = shared[0].clone();
+    twin.id += 1;
+    shared.push(twin);
+    h.run_steps(2);
+    click(&mut h, "Analyze");
+    let said = shown(&h);
+    assert_words(&said);
+    assert!(said.ends_with(". Choose Publish as New to give this layer a dataset of its own"), "{said}");
+}
+
+/// The engine's refusals that ask for Analyze name the command; in the pane they name the step.
+#[test]
+fn a_refusal_that_asks_for_analyze_names_no_command() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness();
+    let c = ready(&mut h, &server);
+    choose_connection(&mut h);
+    let refused = |h: &mut Harness<'static, RustGisApp>, more: serde_json::Value, said: &str| {
+        let mut p = json!({"connection": c, "layer": "Cities"});
+        p.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        let error = h.state_mut().session.run("share.publishGeoLens", &p).unwrap_err();
+        let shown = super::in_words(&error);
+        assert_words(&shown);
+        assert!(error.contains("share.analyzeGeoLens") && shown.contains(said), "{shown}");
+    };
+    h.state_mut().session.run("project.save", &json!({"path": dir.path().join("p.rgis")})).unwrap();
+    refused(&mut h, json!({}), "analyze Cities first: ");
+    // Renamed while Analyze runs.
+    h.state_mut().reads_off_frame = true;
+    control(&h, "Analyze").click();
+    h.run_steps(1);
+    h.state_mut().session.run("layer.rename", &json!({"layer": "Cities", "name": "Towns"})).unwrap();
+    wait_landed(&mut h, "Analyze");
+    let said = shown(&h);
+    assert_words(&said);
+    assert!(said.ends_with("renamed or removed while Analyze ran. Analyze again."), "{said}");
+    h.state_mut().session.run("layer.rename", &json!({"layer": "Towns", "name": "Cities"})).unwrap();
+    h.run_steps(2);
+    h.state_mut().reads_off_frame = false;
+    click(&mut h, "Analyze");
+    let project = &mut h.state_mut().session.project;
+    let item = project.shared[0].id;
+    project.shared[0].remote.as_mut().unwrap().map = String::new();
+    h.state_mut().session.run("project.save", &json!({})).unwrap();
+    refused(&mut h, json!({"item": item}), "To publish Cities to its dataset, analyze it first");
+    let project = &mut h.state_mut().session.project;
+    let twin = project.maps[0].clone();
+    project.maps.push(twin);
+    refused(&mut h, json!({}), "Give the maps distinct names and analyze again.");
+}
+
+/// An OGC API connection without the server's /api isn't in the list: the pane says why and opens it.
+#[test]
+fn a_connection_without_api_is_named_instead_of_missing() {
+    let mut h = harness();
+    let app = h.state_mut();
+    app.run("ui.pane.geolens", json!({"open": true})).unwrap();
+    let new = |app: &mut RustGisApp, name: &str, address: &str| {
+        let c = app.session.run("connection.new", &json!({"kind": "ogcapi", "name": name, "address": address})).unwrap();
+        c["id"].as_str().unwrap().to_string()
+    };
+    h.run_steps(2);
+    assert!(h.query_by_label("Edit Connection…").is_none());
+    let id = new(h.state_mut(), "Town GIS", "https://gis.example.org");
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("The address of the connection Town GIS doesn't end in /api").is_some());
+    click(&mut h, "Edit Connection…");
+    assert_eq!(h.state().ui.connection.id.as_deref(), Some(id.as_str()));
+    h.state_mut().dialogs.open = None;
+    new(h.state_mut(), "Stand-in", "https://gis.example.org/api");
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("doesn't end in /api").is_none(), "one to choose is there");
+}
+
+/// The layer list has feature layers only, and says so on a map with something else.
+#[test]
+fn the_layer_list_says_what_it_leaves_out() {
+    let why = "Only feature layers can be published here, so rasters and tables aren't listed.";
+    for (file, data) in [("staff.csv", "name\nAda\n"), ("grid.asc", "ncols 2\nnrows 2\nxllcorner 0\nyllcorner 0\ncellsize 1\n1 2\n3 4\n")] {
+        let mut h = harness();
+        let app = h.state_mut();
+        while let Some(id) = app.session.map().layers.iter().find(|l| l.is_raster()).map(|l| l.id) {
+            app.session.run("layer.remove", &json!({"layer": id})).unwrap();
+        }
+        app.session.project.tables.clear();
+        app.run("ui.pane.geolens", json!({"open": true})).unwrap();
+        h.run_steps(2);
+        assert!(h.query_by_label(why).is_none());
+        h.state_mut().session.run("layer.addDataText", &json!({"fileName": file, "text": data})).unwrap();
+        h.run_steps(2);
+        assert!(h.query_by_label(why).is_some(), "{file}");
+    }
+}
+
+/// While the server imports there is nothing to count, so the pane names the step instead of
+/// leaving the upload's bar full.
+#[test]
+fn the_import_is_named_while_the_server_works() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    server.state.lock().unwrap().job_reply = Some(json!({"status": "running"}));
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = analyzed(&server, &dir.path().join("p.rgis"));
+    h.state_mut().reads_off_frame = true;
+    click(&mut h, "Publish");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !server.paths().contains(&"POST /api/jobs/status/".to_string()) {
+        assert!(std::time::Instant::now() < end, "the import was never asked about: {:?}", server.paths());
+        std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: the publish runs on the export's thread
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    assert!(h.query_by_label("GeoLens is importing it…").is_some() && h.query_by_label("Publishing…").is_none());
+    assert_eq!(crate::exportjob::progress_of(h.state(), super::PUBLISH), Some((None, true)), "no bar, and Cancel");
+    server.state.lock().unwrap().job_reply = None;
+    wait_landed(&mut h, "Publish");
+    assert!(h.query_by_label("Published").is_some());
 }

@@ -566,6 +566,11 @@ pub(crate) fn progress_of(app: &RustGisApp, command: &str) -> Option<(Option<(u6
     Some((job.control.progress(), !job.control.is_cancelled()))
 }
 
+/// What the step of export `command` under way waits for, when it has nothing to count.
+pub(crate) fn waiting_of(app: &RustGisApp, command: &str) -> Option<&'static str> {
+    app.export_job.as_ref().filter(|job| job.command == command)?.control.waiting()
+}
+
 /// Cancels export `command` when it is the one under way, as the status bar's Cancel does.
 pub(crate) fn cancel(app: &RustGisApp, command: &str) {
     if let Some(job) = app.export_job.as_ref().filter(|job| job.command == command) {

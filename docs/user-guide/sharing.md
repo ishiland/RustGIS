@@ -280,9 +280,12 @@ same dataset after edits. It opens the **To GeoLens** pane, also in **View › W
 the desktop app, the command line and Python; the browser can't write the file it uploads.
 
 In the pane, choose the layer (the selected one to start with) and a saved GeoLens connection; none
-is chosen for you. **Analyze** lists what would be published: the features and how many the
-definition query leaves out, the query itself, the fields, the format, the coordinate system, the
-size against the server's limit, and each loss or warning with its code and what to do. **Save
+is chosen for you. Only feature layers can be published this way, so rasters and tables aren't in
+the list. When the connection has no API key, or GeoLens doesn't accept it, **Edit Connection…**
+opens its settings: enter the key there and save. **Analyze** lists what would be published: the
+features and how many the definition query leaves out, the query itself, the fields, the format, the
+coordinate system, the size against the server's limit, and each loss or warning with its code and
+what to do. **Save
 Project** keeps the dataset's key; then **Publish**. When the server warns, the pane stops and
 shows the first 20 warnings and how many more there are. **Accept and Publish** goes ahead despite
 all of them, for that one publish only, and lists every code it accepts; the pane says when that
@@ -298,7 +301,8 @@ is offered only when one earlier item matches and no other layer could be the on
 the layer itself is renamed, name the item in the command, as below. When a project's GeoLens items
 were published through a connection this computer doesn't have, the pane asks before its first
 request to that server, once per opened project. The pane's progress and **Cancel** are those of
-the export under way, also in the status bar, and what it shows stays while the pane is closed. The
+the export under way, also in the status bar; while the server imports the upload there is nothing
+to count, so the pane names that step instead. What it shows stays while the pane is closed. The
 sections below say what each step does, as commands.
 
 **Description** and **Tags** are optional; separate tags with commas. GeoLens takes up to 5000
@@ -311,6 +315,11 @@ dataset's own, so remove one in GeoLens. RustGIS doesn't save this text in the p
 tag is sent once, and control characters are sent as spaces (line breaks in the description are
 kept), without a notice. In a command, give them as `"description"` and `"tags"`; tags are
 comma-separated text or a list, and a list entry that holds a comma is refused.
+
+A field's alias goes with every publish as the field's title in GeoLens and replaces the title it has
+there, including one edited in GeoLens, with no warning. A field without an alias keeps its title. An
+alias removed in RustGIS therefore stays in GeoLens until you change it there. GeoLens takes 500
+titles for a dataset; Analyze and Publish say how many aliases are left out past that.
 
 It needs a saved OGC API connection to the server's `/api` address (`https://gis.example.org/api`),
 its login an API key with the `publish` scope in the `X-Api-Key` header:
@@ -394,7 +403,8 @@ dataset is on the server. `--allow changed.date-type` accepts the change. When t
 FlatGeobuf, RustGIS sends a GeoPackage, which keeps a date a date, and there is no notice.
 
 Errors RustGIS finds itself carry a code of its own, such as `publish.scope` or `publish.size`;
-codes such as `A053` come from GeoLens.
+codes such as `A053` come from GeoLens. A command that finds no API key for the connection, or whose
+key GeoLens doesn't accept, starts its error with `(publish.login)`.
 
 Cancel stops a publish before the server is told to publish it, and asks the server to cancel the
 upload; pressed just as RustGIS sends the request to publish, it can come too late, and the publish
