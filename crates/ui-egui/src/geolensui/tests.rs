@@ -2079,6 +2079,25 @@ fn the_pane_names_its_buttons_and_no_command() {
     assert!(said.ends_with(". Choose Publish as New to give this layer a dataset of its own"), "{said}");
 }
 
+/// The pane's own words in an engine message are in the interface's language.
+#[test]
+fn the_panes_words_in_a_refusal_are_translated() {
+    use crate::i18n::{Lang, current, set_current};
+    use rustgis_engine::plugins;
+    let words = [("analyze again", "erneut analysieren"), (". Choose Publish as New to give this layer a dataset of its own", ". Als neu")];
+    let pkg = plugins::Package::from_zip(&plugins::testing::translating_package("geolens-words", &words)).unwrap();
+    plugins::load(pkg, "test").unwrap();
+    let before = current();
+    set_current(Lang::from_code("de").unwrap());
+    let renamed = super::in_words("Rename one and run share.analyzeGeoLens again.");
+    let several = super::in_words(
+        "Two match; name the item to publish to its dataset, or publish this layer as new (\"asNew\": true), then name its item",
+    );
+    set_current(before);
+    plugins::unload("geolens-words");
+    assert_eq!((renamed.as_str(), several.as_str()), ("Rename one and erneut analysieren.", "Two match. Als neu"));
+}
+
 /// The engine's refusals that ask for Analyze name the command; in the pane they name the step.
 #[test]
 fn a_refusal_that_asks_for_analyze_names_no_command() {

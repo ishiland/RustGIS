@@ -502,33 +502,35 @@ fn refused(command: &'static str, e: &str, unsaved: bool, key: &Key) -> Outcome 
 
 /// The parameters and commands the engine's messages name for a script, and the pane's own words for
 /// them, replaced in this order once each `"item": <id>` is out.
-const FOR_SCRIPTS: [(&str, &str); 13] = [
-    (" (share.analyzeGeoLens with \"asNew\": true, then share.publishGeoLens with the \"item\" it answers)", ""),
-    (
-        "; name the item to publish to its dataset, or publish this layer as new (\"asNew\": true), then name its item",
-        ". Choose Publish as New to give this layer a dataset of its own",
-    ),
-    ("; name the item of the map whose dataset to publish to, or publish this layer as new (\"asNew\": true), then name its item", ""),
-    (": publish with \"update\": true to update that dataset, or publish it as new", ""),
-    (
-        "to publish this layer to that dataset, run share.analyzeGeoLens first, or publish it as new",
-        "choose Update Existing Dataset where the pane offers it, or Publish as New",
-    ),
-    (
-        "publishing it from this project needs \"update\": true, or publish it as new (\"asNew\": true, then name its item)",
-        "Publish asks before it updates that dataset from this project, and Publish as New makes another one",
-    ),
-    (
-        "; name it to publish to that dataset",
-        ". To publish to that dataset, give this layer the item's name and choose Update Existing Dataset",
-    ),
-    ("run share.analyzeGeoLens for ", "analyze "),
-    ("run share.analyzeGeoLens again", "analyze again"),
-    ("Run share.analyzeGeoLens again", "Analyze again"),
-    ("run share.analyzeGeoLens", "analyze it"),
-    (" (connection.login)", ""),
-    ("Nothing was published. (publish.keytaken) ", "Nothing was published. "),
-];
+fn for_scripts() -> [(&'static str, &'static str); 13] {
+    [
+        (" (share.analyzeGeoLens with \"asNew\": true, then share.publishGeoLens with the \"item\" it answers)", ""),
+        (
+            "; name the item to publish to its dataset, or publish this layer as new (\"asNew\": true), then name its item",
+            tl_raw!(". Choose Publish as New to give this layer a dataset of its own"),
+        ),
+        ("; name the item of the map whose dataset to publish to, or publish this layer as new (\"asNew\": true), then name its item", ""),
+        (": publish with \"update\": true to update that dataset, or publish it as new", ""),
+        (
+            "to publish this layer to that dataset, run share.analyzeGeoLens first, or publish it as new",
+            tl_raw!("choose Update Existing Dataset where the pane offers it, or Publish as New"),
+        ),
+        (
+            "publishing it from this project needs \"update\": true, or publish it as new (\"asNew\": true, then name its item)",
+            tl_raw!("Publish asks before it updates that dataset from this project, and Publish as New makes another one"),
+        ),
+        (
+            "; name it to publish to that dataset",
+            tl_raw!(". To publish to that dataset, give this layer the item's name and choose Update Existing Dataset"),
+        ),
+        ("run share.analyzeGeoLens for ", tl_raw!("analyze ")),
+        ("run share.analyzeGeoLens again", tl_raw!("analyze again")),
+        ("Run share.analyzeGeoLens again", tl_raw!("Analyze again")),
+        ("run share.analyzeGeoLens", tl_raw!("analyze it")),
+        (" (connection.login)", ""),
+        ("Nothing was published. (publish.keytaken) ", tl_raw!("Nothing was published. ")),
+    ]
+}
 
 /// An engine message as the pane shows it: what it says for scripts in the pane's own words, and
 /// without the code it starts with, which is for the pane. Messages keeps the engine's text.
@@ -545,7 +547,7 @@ fn in_words(text: &str) -> String {
             said.replace_range(at..at + before.len() + digits + after.len(), "");
         }
     }
-    for (script, pane) in FOR_SCRIPTS {
+    for (script, pane) in for_scripts() {
         said = said.replace(script, pane);
     }
     said
