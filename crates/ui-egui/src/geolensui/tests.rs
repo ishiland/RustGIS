@@ -1921,7 +1921,7 @@ fn a_missing_or_refused_key_leads_to_the_connections_settings() {
     let mut h = harness();
     let id = ready(&mut h, &server);
     choose_connection(&mut h);
-    let mut refused = |h: &mut Harness<'static, RustGisApp>, said: &str| {
+    let refused = |h: &mut Harness<'static, RustGisApp>, said: &str| {
         click(h, "Analyze");
         assert!(h.query_by_label("Not analyzed").is_some() && h.query_by_label("Not published").is_none());
         assert_eq!(shown(h), said);
