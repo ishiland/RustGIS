@@ -1027,6 +1027,17 @@ fn an_rgb_renderers_three_byte_bands_are_published_as_colour_in_its_order() {
     let said: Vec<&str> = out.notes.iter().map(|n| n.text.as_str()).collect();
     assert!(matches!(said[..], [one] if one.contains("3 of its 5 bands written (the bands the layer draws are published)")), "{said:?}");
 
+    // A band drawn twice counts once.
+    for (n, red, blue) in [(3, 0, 1), (5, 2, 4)] {
+        let (mut m, id) = bands_of(n, "UInt8", rustgis_data::raster::ColorHint::Gray);
+        let l = m.layer_mut(id).unwrap();
+        l.raster.as_mut().unwrap().style.renderer = RasterRenderer::Rgb { red, green: red, blue };
+        let r = l.raster.as_ref().unwrap().preview_ok("test fixture").unwrap().clone();
+        let out = super::web_map::export_raster(l, &r, &dir).unwrap();
+        let said: Vec<&str> = out.notes.iter().map(|n| n.text.as_str()).collect();
+        assert!(matches!(said[..], [one] if one.contains(&format!("2 of its {n} bands written"))), "{said:?}");
+    }
+
     // Bands that aren't bytes can't be sent as colour: the one sent is said.
     let (mut m, id) = three_bands("Float32");
     let l = m.layer_mut(id).unwrap();

@@ -2735,7 +2735,7 @@ fn a_map_publish_that_stops_part_way_is_marked_as_sent_and_finished_by_the_next(
         (
             "status-lost",
             |b| b.status_fails = true,
-            "couldn't be read",
+            "(publish.unconfirmed) ",
             &["pontos (import not known)", "outros (import not known)"],
             2,
             true,
@@ -2757,6 +2757,7 @@ fn a_map_publish_that_stops_part_way_is_marked_as_sent_and_finished_by_the_next(
         set(&mut server.behaviour.lock().unwrap());
         let error = publish_map(&mut s, &c, json!({})).unwrap_err();
         assert!(error.contains(says), "{name}: {error}");
+        assert_eq!(error.starts_with("(publish.unconfirmed) "), says == "(publish.unconfirmed) ", "{name}: {error}");
         assert!(!error.contains("Nothing was published") && !error.contains("still importing"), "{name}: {error}");
         assert_eq!(error.contains("Sent: "), !sent.is_empty(), "{name}: {error}");
         assert!(sent.iter().all(|d| error.contains(d)), "{name}: {error}");
@@ -2954,6 +2955,34 @@ fn a_map_is_sent_again_only_when_it_waits_for_its_datasets() {
     server.behaviour.lock().unwrap().job_fails = true;
     let error = publish_map(&mut s, &c, json!({})).unwrap_err();
     assert!(error.contains("a synthetic map refusal (A099)") && error.contains("import job ended failed"), "{error}");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_map_publish_cancelled_after_an_import_that_isnt_known_says_so_first() {
+    use crate::analysis::control::Control;
+    use crate::cmd::exports::{export_land, export_start};
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("map-cancel-unknown");
+    let (mut s, c) = map_session(&server, &d);
+    for (unread, ended) in [(false, "(import not confirmed)"), (true, "(import not known)")] {
+        server.behaviour.lock().unwrap().status_fails = unread;
+        // Cancelled at each check in turn, until one falls after that import was asked about.
+        let error = (1..=512).find_map(|n| {
+            *server.state.lock().unwrap() = State { statuses: vec!["not_found"], ..State::default() };
+            for i in s.project.shared.iter_mut().filter_map(|i| i.remote.as_mut()) {
+                i.project.clear();
+                i.datasets.iter_mut().for_each(|d| (d.sent, d.id) = (false, None));
+            }
+            let run = export_start(&mut s, "share.publishGeoLens", &json!({"connection": c, "target": "webMap"})).unwrap();
+            let started = run.started();
+            let done = run.run(&Control::cancelled_at_look(n));
+            export_land(&mut s, started, done).err().filter(|e| e.contains("was cancelled after") && e.contains(ended))
+        });
+        let error = error.unwrap_or_else(|| panic!("no Cancel fell after an import that ended {ended}"));
+        assert!(error.starts_with("(publish.unconfirmed) "), "{error}");
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

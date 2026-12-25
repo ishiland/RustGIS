@@ -1654,17 +1654,20 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
                     json!({"layer": u.layer, "datasetKey": u.key, "status": status, "datasetId": dataset, "link": link, "bytes": u.bytes, "features": u.features, "filtered": u.filtered}),
                 );
             }
+            // Both ways to stop below start with it when how an import ended isn't known.
+            let unconfirmed = if rows.iter().any(|r| matches!(r["status"].as_str(), Some("unconfirmed" | "unread"))) {
+                format!("{} Check GeoLens before trying again. ", super::UNCONFIRMED)
+            } else {
+                String::new()
+            };
             if waits && rustgis_data::progress::check().is_err() {
-                let why = format!("{} was cancelled after its datasets were sent. {}{NO_MAP}", m.name, what_went(&rows));
+                let why = format!("{unconfirmed}{} was cancelled after its datasets were sent. {}{NO_MAP}", m.name, what_went(&rows));
                 return Ok(record.stopped(with_changes(notes, &first, &server), why));
             }
             if !stops.is_empty() {
                 let end =
                     if waits { NO_MAP } else { "The map was published. Publish again to finish: it updates the same map and datasets" };
-                let mut why = format!("{server}: {}. {}{end}", at_most(stops, 20, "problem(s)").join("; "), what_went(&rows));
-                if rows.iter().any(|r| r["status"] == "unconfirmed") {
-                    why = format!("{} GeoLens accepted the datasets. Check GeoLens before trying again. {why}", super::UNCONFIRMED);
-                }
+                let why = format!("{unconfirmed}{server}: {}. {}{end}", at_most(stops, 20, "problem(s)").join("; "), what_went(&rows));
                 if waits {
                     return Ok(record.stopped(with_changes(notes, &first, &server), why));
                 }

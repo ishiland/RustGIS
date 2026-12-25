@@ -5135,8 +5135,12 @@ fn bands_note(r: &Raster, bands: &[usize], every: bool, which: &str, summary: Op
                 "; no-data {nodata} written as NaN (a valid alpha value scaled to the float file's 0–1 would equal it)"
             ));
         }
-    } else if bands.len() < r.bands.len() {
-        note.push_str(&format!("; {} of its {} bands written ({which})", bands.len(), r.bands.len()));
+    } else {
+        // A colour image can have one band in two places.
+        let kept = bands.iter().collect::<std::collections::BTreeSet<_>>().len();
+        if kept < r.bands.len() {
+            note.push_str(&format!("; {kept} of its {} bands written ({which})", r.bands.len()));
+        }
     }
     // The file keeps the first written band's class names only (as dataset `CLASS_` items).
     let unnamed: Vec<String> =
