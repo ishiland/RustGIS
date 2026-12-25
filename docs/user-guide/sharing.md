@@ -450,6 +450,8 @@ place, that is an overview, which the publish says. A layer read from the same G
 uploaded. The map shows the server's dataset as it is there, without edits made in RustGIS and
 without the layer's definition query, which Analyze lists as a loss.
 
+The project's tables have no geometry and aren't published: Analyze and Publish name them.
+
 `"description"` gives the GeoLens map a description. More than 2,000 characters is refused. Leave it
 out and the map keeps the one it has there.
 

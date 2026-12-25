@@ -500,6 +500,15 @@ fn loss_notes(map: &str, loss: &[Loss]) -> Vec<Note> {
     notes
 }
 
+/// The project's tables, which no map shows, so none is published with one: their names, and the note
+/// that says so. They aren't a loss of the map's, so its notes on GeoLens don't name them.
+fn tables_left(project: &crate::Project, map: &str) -> (Vec<String>, Option<String>) {
+    let names: Vec<String> = project.tables.iter().map(|t| rustgis_data::loss::shown(&t.name)).collect();
+    let shown = at_most(names.iter().map(|n| format!("'{n}'")).collect(), 10, "table(s)").join(", ");
+    let note = (!names.is_empty()).then(|| format!("{map}: the project's tables have no geometry, so they aren't published: {shown}"));
+    (names, note)
+}
+
 /// A loss item as JSON.
 fn loss_json(loss: &[Loss]) -> Vec<Value> {
     loss.iter().map(|l| json!({"layer": l.layer, "path": l.path, "kind": l.kind.name(), "detail": l.detail})).collect()
@@ -542,6 +551,7 @@ pub(super) fn analyze_work(s: &Session, p: &Value) -> Result<Work, String> {
     let other_project = remote.as_ref().map(|r| r.project.clone()).filter(|r| !r.is_empty() && Some(r) != project.as_ref());
     let republish = remote.as_ref().is_some_and(|r| !r.project.is_empty());
     let layouts = s.project.layouts.len();
+    let (tables, tables_note) = tables_left(&s.project, &t.m.name);
     let hidden_tiles: Vec<String> = t.m.tiles.iter().filter(|t| !t.visible).map(|t| t.name.clone()).collect();
     Ok(Box::new(move || {
         rustgis_data::progress::check().map_err(|e| e.to_string())?;
@@ -609,6 +619,9 @@ pub(super) fn analyze_work(s: &Session, p: &Value) -> Result<Work, String> {
         for n in loss_notes(&m.name, &plan.loss) {
             notes.push(n);
         }
+        if let Some(left) = tables_note {
+            notes.push(left);
+        }
         let mut messages = map::analyze_messages(&plan, layouts, caps.tif, republish);
         if let Some(why) = too_many(m, &shows) {
             messages.push(json!({"code": "A013", "severity": "error", "message": why}));
@@ -643,6 +656,7 @@ pub(super) fn analyze_work(s: &Session, p: &Value) -> Result<Work, String> {
             "removedLayers": removed.iter().map(|d| json!({"name": d.layer, "datasetId": d.id})).collect::<Vec<_>>(),
             "manifest": plan.entry,
             "loss": loss_json(&plan.loss),
+            "tablesLeftOut": tables,
             "otherProject": other_project,
             "earlierItem": earlier,
         });
@@ -1306,6 +1320,7 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
     }
     let project_crs = s.project.coordinate_system;
     let view_size = s.view_size;
+    let (tables, tables_note) = tables_left(&s.project, &name);
     let catalog = s.title();
     let opened = s.opened;
     let file_name = Path::new(&project).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -1733,6 +1748,9 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
         for n in loss_notes(&m.name, &plan.loss) {
             notes.push(n);
         }
+        if let Some(left) = tables_note {
+            notes.push(left);
+        }
         let map_id = result.get("map_id").and_then(Value::as_str).filter(|id| dataset_id(id)).map(str::to_string);
         let created = result["action"] == "create";
         if created && let Some(before) = &remote.dataset_id {
@@ -1767,6 +1785,7 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
             "datasets": rows,
             "messages": messages_json(&told),
             "loss": loss_json(&plan.loss),
+            "tablesLeftOut": tables,
         });
         // What the map shows now, for the next Analyze to say what a publish takes off it.
         let on_map: Vec<MapDataset> = plan

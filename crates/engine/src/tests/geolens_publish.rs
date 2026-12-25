@@ -4192,3 +4192,24 @@ fn a_map_publish_says_a_refused_request_in_words() {
         assert_eq!(server.applied().len(), sent, "{part}: {error}");
     }
 }
+
+/// The project's tables are on no map, so Analyze and the answer say they stay behind; the notes
+/// GeoLens keeps with the map don't name them.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_map_publish_says_the_projects_tables_stay_behind() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("map-tables");
+    let (mut s, c) = map_session(&server, &d);
+    assert_eq!(analyze_map(&mut s, &c)["tablesLeftOut"], json!([]));
+    s.run("layer.addDataText", &json!({"fileName": "staff.csv", "text": "name\nAda\n"})).unwrap();
+    let left = "the project's tables have no geometry, so they aren't published: 'staff'";
+    let mark = s.notice_mark();
+    assert_eq!(analyze_map(&mut s, &c)["tablesLeftOut"], json!(["staff"]));
+    let answer = publish_map(&mut s, &c, json!({})).unwrap();
+    assert_eq!(answer["tablesLeftOut"], json!(["staff"]));
+    let said: Vec<bool> = s.notices_since(mark).iter().filter(|n| n.text.contains(left)).map(|n| n.loss().is_none()).collect();
+    assert_eq!(said, [true, true], "Analyze says it, then Publish, neither as a loss of the map's");
+    assert!(server.applied().iter().all(|m| !m.to_string().contains("staff")), "{:?}", server.applied());
+}
