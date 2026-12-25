@@ -942,11 +942,12 @@ fn asking(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, server: bool) {
 /// The run under way: what it is, how far its current step has come, and Cancel.
 fn under_way(app: &RustGisApp, ui: &mut Ui, t: &Tokens, command: &str) {
     let (progress, cancellable) = crate::exportjob::progress_of(app, command).unwrap_or((None, false));
+    let waiting = crate::exportjob::waiting_of(app, command).map(|step| tl!(step));
     let mut cancel = false;
     card(ui, t, t.accent, |ui| {
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label(if command == ANALYZE { tl!("Analyzing…") } else { tl!("Publishing…") });
+            ui.label(waiting.unwrap_or(if command == ANALYZE { tl!("Analyzing…") } else { tl!("Publishing…") }));
             // Above the bar, which comes and goes with the steps, so it can't move the button.
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 cancel = ui.add_enabled(cancellable, egui::Button::new(tl!("Cancel"))).clicked();

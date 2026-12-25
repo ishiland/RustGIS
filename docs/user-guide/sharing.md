@@ -301,7 +301,8 @@ one earlier item matches and no other layer could be the one published; after th
 renamed, name the item in the command, as below. When a project's GeoLens items were published
 through a connection this computer doesn't have, the pane asks before its first request to that
 server, once per opened project. The pane's progress and **Cancel** are those of the export under
-way, also in the status bar, and what it shows stays while the pane is closed. The sections below
+way, also in the status bar; while the server imports the upload there is nothing to count, so the
+pane names that step instead. What it shows stays while the pane is closed. The sections below
 say what each step does, as commands.
 
 **Description** and **Tags** are optional; separate tags with commas. GeoLens takes up to 5000

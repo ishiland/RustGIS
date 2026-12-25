@@ -2044,3 +2044,28 @@ fn the_layer_list_says_what_it_leaves_out() {
         assert!(h.query_by_label(why).is_some(), "{file}");
     }
 }
+
+/// While the server imports there is nothing to count, so the pane names the step instead of
+/// leaving the upload's bar full.
+#[test]
+fn the_import_is_named_while_the_server_works() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    server.state.lock().unwrap().job_reply = Some(json!({"status": "running"}));
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = analyzed(&server, &dir.path().join("p.rgis"));
+    h.state_mut().reads_off_frame = true;
+    click(&mut h, "Publish");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !server.paths().contains(&"POST /api/jobs/status/".to_string()) {
+        assert!(std::time::Instant::now() < end, "the import was never asked about: {:?}", server.paths());
+        std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: the publish runs on the export's thread
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    assert!(h.query_by_label("GeoLens is importing it…").is_some() && h.query_by_label("Publishing…").is_none());
+    assert_eq!(crate::exportjob::progress_of(h.state(), super::PUBLISH), Some((None, true)), "no bar, and Cancel");
+    server.state.lock().unwrap().job_reply = None;
+    wait_landed(&mut h, "Publish");
+    assert!(h.query_by_label("Published").is_some());
+}

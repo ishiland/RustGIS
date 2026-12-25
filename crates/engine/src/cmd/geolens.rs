@@ -1124,6 +1124,7 @@ mod desktop {
         let url = logins::inherit(bound, &format!("{api}/jobs/status/"));
         let body = json!({"job_ids": [job]}).to_string();
         let start = web_time::Instant::now();
+        rustgis_data::progress::wait("GeoLens is importing it…");
         let stopped = || rustgis_data::progress::check().is_err();
         loop {
             if stopped() {
