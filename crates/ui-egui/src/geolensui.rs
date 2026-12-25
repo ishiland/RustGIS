@@ -9,7 +9,7 @@
 use egui::{RichText, Ui};
 use serde_json::{Value, json};
 
-use rustgis_engine::cmd::geolens::{MAX_DESCRIPTION, STOPPED_AT_WARNINGS, description, same_server, tags};
+use rustgis_engine::cmd::geolens::{MAX_DESCRIPTION, SEVERAL_DATASETS, STOPPED_AT_WARNINGS, description, same_server, tags};
 
 use crate::theme::{Tokens, semibold};
 use crate::{RustGisApp, i18n};
@@ -186,7 +186,9 @@ enum Outcome {
         save: bool,
         /// Whether the project had unsaved changes then: saving them answers `save`.
         unsaved: bool,
-        key_taken: bool,
+        /// Whether a new key is the way out: the server gave the layer's to someone else, or two
+        /// maps each have a dataset for the layer.
+        new_key: bool,
         /// Whether updating the dataset needs the user's yes, and the project it was last published
         /// from, where that is known.
         update: Option<Option<String>>,
@@ -490,7 +492,7 @@ fn refused(e: &str, unsaved: bool, other_project: Option<&str>) -> Outcome {
         text: e.to_string(),
         save: e.starts_with("save the project first"),
         unsaved,
-        key_taken: e.starts_with("Nothing was published. (publish.keytaken) "),
+        new_key: e.starts_with("Nothing was published. (publish.keytaken) ") || e.starts_with(SEVERAL_DATASETS),
         update,
     }
 }
@@ -747,9 +749,9 @@ fn actions(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, key: Option<&Key>) {
     let reusable = key
         .filter(|_| ambiguous)
         .and_then(|k| rustgis_engine::cmd::geolens::reusable_item(&app.session, &k.selection.server, k.selection.layer));
-    let key_taken = matches!(
+    let new_key = matches!(
         &app.ui.geolens.outcome,
-        Some((refused, Outcome::Refused { key_taken: true, .. })) if Some(refused) == key
+        Some((refused, Outcome::Refused { new_key: true, .. })) if Some(refused) == key
     );
     let busy = app.ui.geolens.running.is_some() || app.ui.geolens.asking.is_some();
     let why = if key.is_none() {
@@ -787,7 +789,7 @@ fn actions(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, key: Option<&Key>) {
                 .on_disabled_hover_text(why.unwrap_or_default())
                 .clicked();
         }
-        if published || ambiguous || key_taken {
+        if published || ambiguous || new_key {
             let r = ui.add_enabled(why.is_none(), egui::Button::new(tl!("Publish as New")));
             as_new = r
                 .on_hover_text(tl!("Record a new dataset key and leave existing datasets unchanged."))
@@ -984,11 +986,11 @@ fn outcome(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, shown: &Key) {
                 ui.add(egui::Label::new(RichText::new(text).color(t.text)).wrap().selectable(true));
             });
         }
-        Outcome::Refused { text, save: offer_save, key_taken, update: from, .. } => {
+        Outcome::Refused { text, save: offer_save, new_key, update: from, .. } => {
             card(ui, t, t.red, |ui| {
                 ui.label(RichText::new(tl!("Not published")).font(semibold(13.0)));
                 ui.add(egui::Label::new(RichText::new(text).color(t.text)).wrap().selectable(true));
-                if *key_taken {
+                if *new_key {
                     ui.add(
                         egui::Label::new(
                             RichText::new(tl!("Choose Publish as New to get a new key. Save the project, then choose Publish."))

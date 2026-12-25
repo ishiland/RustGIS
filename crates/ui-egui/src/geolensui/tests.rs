@@ -133,6 +133,7 @@ fn answer(line: &str, key: Option<&str>, body: &[u8], st: &mut Server) -> (u16, 
         "GET /api/capabilities/" => (
             200,
             json!({
+                "server": {"version": "1.36.0"},
                 "publish_contract": 2,
                 "upload": {"max_file_size_bytes": 50 << 20, "allowed_extensions": [".fgb", ".gpkg"]},
                 "status_order": ["draft", "published"],
@@ -707,6 +708,33 @@ fn a_refused_first_key_can_be_replaced_only_by_an_explicit_new_publish() {
     assert_eq!(applied.len(), 1);
     assert_eq!(applied[0]["datasets"][0]["key"], fresh);
     assert_eq!(h.state().session.project.shared[0], original);
+}
+
+#[test]
+fn a_layer_two_maps_have_datasets_for_can_be_published_as_new() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = harness();
+    let c = ready(&mut h, &server);
+    choose_connection(&mut h);
+    for as_new in [false, true] {
+        h.state_mut().session.run("share.analyzeGeoLens", &json!({"connection": c, "target": "webMap", "asNew": as_new})).unwrap();
+    }
+    h.run_steps(2);
+    assert!(h.query_by_label("Publish as New").is_none());
+    click(&mut h, "Analyze");
+    assert!(h.query_all_by_label_contains("each have their own dataset").next().is_some());
+    assert!(disabled(&h, "Publish"));
+    click(&mut h, "Publish as New");
+    h.state_mut().session.run("project.save", &json!({"path": dir.path().join("two.rgis")})).unwrap();
+    h.run_steps(2);
+    click(&mut h, "Publish");
+    let shared = &h.state().session.project.shared;
+    let key = &shared.last().unwrap().remote.as_ref().unwrap().dataset_key;
+    assert!(shared[..2].iter().flat_map(|i| &i.remote.as_ref().unwrap().datasets).all(|d| d.key != *key));
+    let applied = server.applied();
+    assert_eq!((applied.len(), &applied[0]["datasets"][0]["key"]), (1, &json!(key)));
 }
 
 #[test]

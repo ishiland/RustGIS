@@ -1569,12 +1569,12 @@ fn geolens_names_the_date_fields_flatgeobuf_changes() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn a_maps_analyze_names_the_date_fields_of_each_layer_it_uploads() {
+fn a_map_names_the_date_fields_of_the_layers_it_uploads_in_one_notice() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let server = GeoLens::new();
     let d = dir("map-dates");
     let (mut s, c) = map_session(&server, &d);
-    for (name, hidden) in [("dated", false), ("unseen", true)] {
+    for (name, hidden) in [("dated", false), ("unseen", true), ("opened", false)] {
         add_layer(&mut s, &d, name, POINTS);
         s.run("edit.addField", &json!({"layer": name, "name": "built", "type": "date"})).unwrap();
         s.map_mut().layers.iter_mut().find(|l| l.name == name).unwrap().visible = !hidden;
@@ -1592,8 +1592,11 @@ fn a_maps_analyze_names_the_date_fields_of_each_layer_it_uploads() {
             .map(|n| n.text.clone())
             .collect()
     };
-    let expected = ["dated: 1 date field arrives as a date and time at midnight UTC, as FlatGeobuf has no date type: 'built'"];
-    assert_eq!(said(&mut s, false), expected, "not the hidden layer, which is left out");
+    let map = s.map().name.clone();
+    let expected = [format!(
+        "{map}: 2 date fields arrive as a date and time at midnight UTC, as FlatGeobuf has no date type: 'built' of opened, 'built' of dated"
+    )];
+    assert_eq!(said(&mut s, false), expected, "one notice, without the hidden layer, which is left out");
     assert_eq!(said(&mut s, true), expected, "Publish says it too");
     server.behaviour.lock().unwrap().only_gpkg = true;
     assert_eq!(said(&mut s, false), Vec::<String>::new(), "a GeoPackage keeps dates");
@@ -2722,24 +2725,41 @@ fn geolens_commands_refuse_a_parameter_of_the_other_target_or_command() {
 fn a_map_publish_that_stops_part_way_is_marked_as_sent_and_finished_by_the_next() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     type Set = fn(&mut Behaviour);
-    // How it stops; what it says; the datasets the item then knows to be sent, and those sent.
-    let stops: [(&str, Set, &str, usize, bool); 7] = [
-        ("datasets-lost", |b| b.fail = Some(("datasets", 502)), "(publish.unconfirmed) ", 2, true),
-        ("datasets-refused", |b| b.fail = Some(("datasets", 422)), "422", 0, false),
-        ("one-refused", |b| b.refuse_title = Some("outros"), "outros: ", 1, true),
-        ("job-failed", |b| b.job_fails = true, "import job ended failed", 2, true),
-        ("status-lost", |b| b.status_fails = true, "couldn't be read", 2, true),
-        ("map-refused", |b| b.fail = Some(("maps", 409)), "The datasets were sent and the map wasn't", 2, true),
-        ("map-lost", |b| b.fail = Some(("maps", 504)), "(publish.unconfirmed) ", 2, true),
+    // How it stops; what it says; the datasets it says GeoLens took; those the item then knows to be
+    // sent, and whether any was.
+    let stops: [(&str, Set, &str, &[&str], usize, bool); 7] = [
+        ("datasets-lost", |b| b.fail = Some(("datasets", 502)), "(publish.unconfirmed) ", &[], 2, true),
+        ("datasets-refused", |b| b.fail = Some(("datasets", 422)), "422", &[], 0, false),
+        ("one-refused", |b| b.refuse_title = Some("outros"), "outros: ", &["pontos (created)"], 1, true),
+        ("job-failed", |b| b.job_fails = true, "import job ended failed", &["pontos (import failed)", "outros (import failed)"], 2, true),
+        (
+            "status-lost",
+            |b| b.status_fails = true,
+            "couldn't be read",
+            &["pontos (import not known)", "outros (import not known)"],
+            2,
+            true,
+        ),
+        (
+            "map-refused",
+            |b| b.fail = Some(("maps", 409)),
+            "The datasets were sent and the map wasn't",
+            &["pontos (created)", "outros (created)"],
+            2,
+            true,
+        ),
+        ("map-lost", |b| b.fail = Some(("maps", 504)), "(publish.unconfirmed) ", &["pontos (created)", "outros (created)"], 2, true),
     ];
-    for (name, set, says, known, marked) in stops {
+    for (name, set, says, sent, known, marked) in stops {
         let server = GeoLens::new();
         let d = dir(&format!("map-stop-{name}"));
         let (mut s, c) = map_session(&server, &d);
         set(&mut server.behaviour.lock().unwrap());
         let error = publish_map(&mut s, &c, json!({})).unwrap_err();
         assert!(error.contains(says), "{name}: {error}");
-        assert!(!error.contains("Nothing was published"), "{name}: {error}");
+        assert!(!error.contains("Nothing was published") && !error.contains("still importing"), "{name}: {error}");
+        assert_eq!(error.contains("Sent: "), !sent.is_empty(), "{name}: {error}");
+        assert!(sent.iter().all(|d| error.contains(d)), "{name}: {error}");
         let r = map_remote(&s);
         assert_eq!(r.datasets.iter().filter(|d| d.sent).count(), known, "{name}: {r:?}");
         assert_eq!(!r.project.is_empty(), marked, "{name}: {r:?}");
@@ -2755,6 +2775,28 @@ fn a_map_publish_that_stops_part_way_is_marked_as_sent_and_finished_by_the_next(
         let st = server.state.lock().unwrap();
         assert_eq!((st.datasets.len(), st.maps.len()), (2, 1), "{name}: something was made twice");
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_map_publish_with_an_import_that_cant_be_confirmed_says_so_first() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("map-import-unconfirmed");
+    let (mut s, c) = map_session(&server, &d);
+    server.state.lock().unwrap().statuses = vec!["not_found"];
+    let error = publish_map(&mut s, &c, json!({})).unwrap_err();
+    assert!(error.starts_with("(publish.unconfirmed) ") && !error.contains(".."), "{error}");
+    assert!(error.contains("(import not confirmed)") && error.contains("(created)") && error.contains("the map wasn't"), "{error}");
+    assert!(map_remote(&s).datasets.iter().all(|d| d.sent));
+
+    // The same when the map was written with its datasets.
+    s.run("project.save", &json!({})).unwrap();
+    publish_map(&mut s, &c, json!({})).unwrap();
+    server.behaviour.lock().unwrap().unchanged = true;
+    server.state.lock().unwrap().statuses = vec!["not_found"];
+    let error = publish_map(&mut s, &c, json!({"sharing": "internal", "accept": ["A057"]})).unwrap_err();
+    assert!(error.starts_with("(publish.unconfirmed) ") && error.contains("The map was published"), "{error}");
 }
 
 /// A map and its two datasets, published and shared with the organization, on a server that keeps
@@ -2947,7 +2989,10 @@ fn a_map_publish_cancelled_at_any_check_publishes_nothing_or_says_what_was_sent(
                 checked |= server.paths().iter().any(|p| p.ends_with("/manifest/apply"));
             }
             Err(e) => {
-                assert!(e.contains("cancelled after its datasets were sent") || e.contains("(publish.unconfirmed)"), "check {n}: {e}");
+                assert!(
+                    e.contains("cancelled after its datasets were sent. Sent: ") || e.contains("(publish.unconfirmed)"),
+                    "check {n}: {e}"
+                );
                 assert!(!r.project.is_empty() && r.datasets.iter().all(|d| d.sent), "check {n}: {r:?}");
                 partly = true;
             }
@@ -3135,6 +3180,8 @@ fn a_layer_takes_its_maps_dataset_only_when_it_is_that_layers_on_that_server() {
     let d = dir("map-not-its-dataset");
     let (mut s, c) = map_session(&server, &d);
     let maps_key = pontos_key(&s, 0);
+    let saved = map_remote(&s).datasets.iter().find(|d| d.layer == "pontos").unwrap().reads.clone();
+    assert_eq!(saved, "Point:pontos.geojson", "a saved project has it, so it can't change");
     let mut key_with = |change: &dyn Fn(&mut Session), more: Value| {
         let before = s.project.shared.clone();
         change(&mut s);
@@ -3175,7 +3222,8 @@ fn a_layer_two_maps_have_datasets_for_is_published_to_the_one_named() {
     publish_map(&mut s, &c, json!({"item": new["item"]})).unwrap();
     let ids: Vec<u32> = map_items(&s).iter().map(|i| i.id).collect();
     let error = analyze_pontos(&mut s, &c, json!({})).unwrap_err();
-    assert!(error.contains("unclear") && ids.iter().all(|id| error.contains(&format!("{id} ("))) && error.contains("asNew"), "{error}");
+    assert!(error.starts_with(crate::cmd::geolens::SEVERAL_DATASETS), "{error}");
+    assert!(ids.iter().all(|id| error.contains(&format!("{id} ("))) && error.contains("asNew"), "{error}");
     let keys = [pontos_key(&s, 0), pontos_key(&s, 1)];
     assert_ne!(keys[0], keys[1]);
     let before = s.project.shared.clone();
@@ -3247,6 +3295,34 @@ fn a_layer_that_takes_an_earlier_layers_id_isnt_sent_to_its_dataset() {
     let analyzed = analyze_map(&mut s, &c);
     let row = analyzed["layers"].as_array().unwrap().iter().find(|l| l["name"] == "y renamed").unwrap();
     assert_eq!((&row["datasetKey"], &row["lastSentAs"], &row["action"]), (&y_key, &json!("y"), &json!("update")), "{row}");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_failed_command_that_published_a_map_doesnt_give_its_layers_id_again() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("map-rollback-id");
+    let (mut s, c) = map_session(&server, &d);
+    let mut x_id = 0;
+    let failed = s.guarded("Task", true, |s| {
+        add_layer(s, &d, "x", POINTS);
+        x_id = s.map().layer_by_name("x").unwrap().id;
+        analyze_map(s, &c);
+        publish_map(s, &c, json!({}))?;
+        Err("a later step failed".into())
+    });
+    assert_eq!(failed.unwrap_err(), "a later step failed");
+    assert!(s.map().layer_by_name("x").is_none());
+    let x_key = map_remote(&s).datasets.iter().find(|d| d.layer == "x").unwrap().key.clone();
+    // Another file of the same name and kind of features.
+    std::fs::create_dir_all(d.0.join("other")).unwrap();
+    add_layer(&mut s, &d, "other/x", POINTS);
+    assert_ne!(s.map().layer_by_name("x").unwrap().id, x_id, "the id is x's on the server");
+    analyze_map(&mut s, &c);
+    let keys: Vec<(String, String)> = map_remote(&s).datasets.iter().map(|d| (d.layer.clone(), d.key.clone())).collect();
+    assert_eq!(keys.iter().filter(|(layer, _)| layer == "x").count(), 2, "{keys:?}");
+    assert_eq!(keys.iter().filter(|(_, key)| *key == x_key).count(), 1, "{keys:?}");
 }
 
 #[cfg(not(target_arch = "wasm32"))]

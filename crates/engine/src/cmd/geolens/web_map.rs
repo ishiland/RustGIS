@@ -14,14 +14,15 @@
 use std::collections::HashSet;
 use std::path::Path;
 
+use rustgis_data::GeometryType;
 use rustgis_data::loss::{LossCode, Note, Notes};
 use serde_json::{Value, json};
 use sha2::Digest;
 
 use super::desktop::{
     Capabilities, Ended, Exported, MAX_ACCEPT, Message, Scratch, UNSAVED, UPLOAD_WAIT, WAIT, acceptable, accepted, at_most, capabilities,
-    connect, dataset_id, dates_note, export, flag, follow, mark_sent, new_key, on_server_dataset, one_line, page, refusal, refused_status,
-    refused_why, same_server, saved_with, unique_map, valid_key, wrote,
+    connect, dataset_id, date_fields, dates_note, export, flag, follow, mark_sent, new_key, on_server_dataset, one_line, page, refusal,
+    refused_status, refused_why, same_server, saved_with, unique_map, valid_key, wrote,
 };
 use super::map::{self, Shows};
 use super::style::{Loss, LossKind};
@@ -311,7 +312,14 @@ pub(super) fn layer_reads(l: &rustgis_map::Layer) -> String {
             .and_then(|r| r.path.clone().or_else(|| r.preview_ok("reading where the raster came from").and_then(|d| d.source.clone())));
         return format!("raster:{}", path.as_deref().map(file).unwrap_or_default());
     }
-    format!("{:?}:{}", l.geometry_type(), l.dataset.source.as_deref().map(file).unwrap_or_default())
+    // Saved in the project file, so these names stay as they are.
+    let kind = match l.geometry_type() {
+        GeometryType::Point => "Point",
+        GeometryType::Polyline => "Polyline",
+        GeometryType::Polygon => "Polygon",
+        GeometryType::None => "None",
+    };
+    format!("{kind}:{}", l.dataset.source.as_deref().map(file).unwrap_or_default())
 }
 
 /// The datasets the map's item holds once Analyze has listed `shows`: those already sent, as they
@@ -457,6 +465,12 @@ fn code_of(kind: LossKind) -> Option<LossCode> {
     }
 }
 
+/// What a FlatGeobuf upload does to the date fields of the layers map `m` uploads, as one note.
+fn map_dates(m: &rustgis_map::Map, shows: &dyn Fn(&rustgis_map::Layer) -> Shows) -> Option<Note> {
+    let uploaded = m.layers.iter().filter(|l| uploads(l) && matches!(shows(l), Shows::Upload(_)));
+    dates_note(&m.name, uploaded.flat_map(|l| date_fields(l).into_iter().map(|f| format!("{f} of {}", l.name))).collect())
+}
+
 /// The loss items as notes, one per loss code with how many items it has.
 fn loss_notes(map: &str, loss: &[Loss]) -> Vec<Note> {
     let mut notes = Vec::new();
@@ -549,8 +563,7 @@ pub(super) fn analyze_work(s: &Session, p: &Value) -> Result<Work, String> {
             notes.push(format!("{}: fields hidden in the attribute table are published too", m.name));
         }
         if caps.ext == "fgb" {
-            let uploaded = m.layers.iter().filter(|l| uploads(l) && matches!(by_id(l), Shows::Upload(_)));
-            notes.extend(uploaded.filter_map(|l| dates_note(&l.name, &l.dataset.fields)));
+            notes.extend(map_dates(m, &by_id));
         }
         if let Some(names) = named(&|r| r["shows"] == "upload" && r["visible"] == false) {
             notes.push(format!("{}: {names} are hidden on the map, and their data is uploaded too; the GeoLens map hides them", m.name));
@@ -721,7 +734,7 @@ const SHARED_NARROWER: &str = "A056";
 /// Whether the publish uploads layer `l`'s data: a raster with its data, or features with shapes.
 fn uploads(l: &rustgis_map::Layer) -> bool {
     let raster = l.raster.as_ref().is_some_and(|r| r.data.is_some());
-    !l.graphics && (if l.is_raster() { raster } else { l.geometry_type() != rustgis_data::GeometryType::None })
+    !l.graphics && (if l.is_raster() { raster } else { l.geometry_type() != GeometryType::None })
 }
 
 /// One layer as uploaded.
@@ -1134,6 +1147,26 @@ impl Record {
     }
 }
 
+/// The datasets of `rows` GeoLens took and how each one's import ended, as a sentence of the error
+/// of a publish that stopped part way; empty when it took none.
+fn what_went(rows: &[Value]) -> String {
+    let ended = |r: &Value| match r["status"].as_str() {
+        Some("pending") => "still importing",
+        Some("held") => "held for review",
+        Some("failed") => "import failed",
+        Some("unread") => "import not known",
+        Some("unconfirmed") => "import not confirmed",
+        Some("created") => "created",
+        Some("unchanged") => "unchanged",
+        _ => "updated",
+    };
+    if rows.is_empty() {
+        return String::new();
+    }
+    let datasets = rows.iter().map(|r| format!("{} ({})", r["layer"].as_str().unwrap_or(""), ended(r))).collect();
+    format!("Sent: {}. ", at_most(datasets, 20, "dataset(s)").join(", "))
+}
+
 /// Longest thumbnail the server takes, as a data URI.
 const MAX_THUMBNAIL: usize = 100_000;
 
@@ -1377,6 +1410,9 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
             }
             shows.iter().find(|(id, _)| *id == l.id).map_or(Shows::Unknown, |(_, s)| s.clone())
         };
+        if caps.ext == "fgb" {
+            notes.extend(map_dates(&m, &by_id));
+        }
         let mut plan = map::plan(&m, &key, &by_id, &caps.basemaps);
         plan.entry["styling"] = json!(styling);
         if let Some(text) = &description {
@@ -1591,7 +1627,7 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
                         }
                         Ok(Ended::Unconfirmed(why)) => {
                             (status, dataset) = ("unconfirmed", None);
-                            stops.push(format!("{}: {why}", u.layer));
+                            stops.push(format!("{}: {}", u.layer, why.trim_end_matches('.')));
                         }
                         Ok(Ended::Held { dataset: d }) => {
                             dataset = d.or(dataset);
@@ -1599,7 +1635,7 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
                         }
                         Ok(Ended::Running) => status = "pending",
                         Err(e) => {
-                            status = "pending";
+                            status = "unread";
                             stops.push(format!("how {}'s import is going couldn't be read ({e})", u.layer));
                         }
                     }
@@ -1619,13 +1655,16 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
                 );
             }
             if waits && rustgis_data::progress::check().is_err() {
-                let why = format!("{} was cancelled after its datasets were sent. {NO_MAP}", m.name);
+                let why = format!("{} was cancelled after its datasets were sent. {}{NO_MAP}", m.name, what_went(&rows));
                 return Ok(record.stopped(with_changes(notes, &first, &server), why));
             }
             if !stops.is_empty() {
                 let end =
                     if waits { NO_MAP } else { "The map was published. Publish again to finish: it updates the same map and datasets" };
-                let why = format!("{server}: {}. {end}", at_most(stops, 20, "problem(s)").join("; "));
+                let mut why = format!("{server}: {}. {}{end}", at_most(stops, 20, "problem(s)").join("; "), what_went(&rows));
+                if rows.iter().any(|r| r["status"] == "unconfirmed") {
+                    why = format!("{} GeoLens accepted the datasets. Check GeoLens before trying again. {why}", super::UNCONFIRMED);
+                }
                 if waits {
                     return Ok(record.stopped(with_changes(notes, &first, &server), why));
                 }
@@ -1643,7 +1682,7 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
                         return if record.datasets.is_empty() {
                             Err(e)
                         } else {
-                            Ok(record.stopped(with_changes(notes, &first, &server), format!("{e}. {NO_MAP}")))
+                            Ok(record.stopped(with_changes(notes, &first, &server), format!("{e}. {}{NO_MAP}", what_went(&rows))))
                         };
                     }
                     answer => answer.and_then(|a| checked(&a, false, &[], Some(&key))),
@@ -1652,6 +1691,7 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
                     Ok((_, r)) => r,
                     Err(e) => {
                         record.refs = refs();
+                        let e = if rows.is_empty() { e } else { format!("{e}. {}", what_went(&rows).trim_end()) };
                         return Ok(record.stopped(with_changes(notes, &first, &server), super::unconfirmed(e)));
                     }
                 };
@@ -1659,7 +1699,7 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
                     return if record.datasets.is_empty() {
                         Err(refusal(&server, &result))
                     } else {
-                        let why = format!("{}. {NO_MAP}", refused_why(&server, &result));
+                        let why = format!("{}. {}{NO_MAP}", refused_why(&server, &result), what_went(&rows));
                         Ok(record.stopped(with_changes(notes, &first, &server), why))
                     };
                 }

@@ -460,8 +460,9 @@ datasets in one publish (`A056`): lower the map's sharing in GeoLens first.
 A new map gets a thumbnail: the map's own, or one drawn of its view. A republish sends a new one when
 the map has its own or its layers changed, but a key with only the `publish` scope can't replace one.
 
-A layer published on its own and in a map is one dataset on the server. Each publish replaces its
-rows, so the last one decides which rows it holds. When a layer has two items of its own on the
+A layer published on its own and in a map is one dataset on the server, unless one of them was
+published with `"asNew": true`, which makes a dataset of its own. Each publish replaces its
+dataset's rows, so the last one decides which rows it holds. When a layer has two items of its own on the
 server, Analyze of the map names both and stops: take the one the map isn't to use off the list with
 `share.removeItem`.
 
@@ -486,9 +487,13 @@ Styling edited in GeoLens is kept, and Publish says so. `"styling": "replace"` p
 styling in its place.
 
 The map is sent with its datasets, and again once they are imported if GeoLens had to import any. If
-the run stops between the two, because of a cancel, a failed import or a lost answer, the error says which part was sent, and the
-shared item is marked as sent. Save the project and publish again: the same keys update the same
-datasets instead of making more.
+the run stops between the two, because of a cancel or a failed import, the error names each dataset
+sent and how its import ended, and the shared item is marked as sent. Save the project and publish
+again: the same keys update the same datasets instead of making more.
+
+When the server's answer is lost, or it can't say how an import ended, the error starts with
+`(publish.unconfirmed)`: GeoLens may have the map, or a part of it. Look there before you publish
+again.
 
 Each thing GeoLens has no setting for is a [loss notice](loss-codes.md#dropped.layer): graphics
 layers, web tile layers, layers with no features and basemaps the server doesn't offer are left out,

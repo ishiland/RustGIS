@@ -3787,6 +3787,9 @@ impl Session {
                 let sync_changed = self.keep_synced(&committed);
                 // Not into another project's: one opened during the command keeps its own items.
                 let remote_kept = self.opened == opened && self.keep_shared_remote(&committed);
+                if self.opened == opened {
+                    self.project.keep_layer_ids(&committed);
+                }
                 (self.trusted_tasks, self.trusted_models, self.trusted_notebooks) = trust;
                 self.active_layout = open_layout;
                 self.active_layer = open_layer;

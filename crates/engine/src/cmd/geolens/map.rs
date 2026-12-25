@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use rustgis_map::{Drawn, Layer, Map};
 use serde_json::{Value, json};
 
+use super::desktop::on_one_line;
 use super::style::{self, Loss, LossKind, Losses};
 
 /// Longest map layer name and map name the manifest takes.
@@ -70,7 +71,7 @@ fn clip(text: &str, max: usize, fallback: &str) -> String {
 /// whole manifest for an item with a control character or a line or paragraph separator in it,
 /// which a layer name or a class value can hold.
 fn one_line(text: &str) -> String {
-    text.chars().map(|c| if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') { ' ' } else { c }).collect()
+    text.chars().map(on_one_line).collect()
 }
 
 /// A loss item of the map itself, at `path`.

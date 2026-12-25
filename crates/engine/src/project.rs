@@ -1919,8 +1919,8 @@ impl Project {
     }
 
     /// Keeps the next layer id of each map published to GeoLens, from another state of the
-    /// project, in this one, which takes its place (undo, redo): it only goes up, so a layer added
-    /// after an Undo never takes the id of one undone, which the map's item may still name.
+    /// project, in this one, which takes its place (undo, redo, a failed command): it only goes up,
+    /// so a layer added after an Undo never takes the id of one undone, which the map's item may still name.
     pub(crate) fn keep_layer_ids(&mut self, other: &Project) {
         let published = |name: &str| {
             other.shared.iter().any(|i| i.kind == crate::cmd::geolens::MAP_KIND && i.remote.as_ref().is_some_and(|r| r.map == name))

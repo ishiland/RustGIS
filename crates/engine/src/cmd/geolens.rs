@@ -65,10 +65,18 @@ pub fn commands() -> Vec<C> {
     ]
 }
 
+/// How Analyze's refusal of a layer that two maps each have a dataset for starts: the way out is to
+/// name one of the maps' items, or a key of its own.
+pub const SEVERAL_DATASETS: &str = "(publish.unclear) ";
+
+/// How an error starts when GeoLens may have applied the publish.
+#[cfg(not(target_arch = "wasm32"))]
+const UNCONFIRMED: &str = "(publish.unconfirmed)";
+
 /// The error of a publish GeoLens may have applied: never one a caller can read as not published.
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) fn unconfirmed(why: String) -> String {
-    format!("(publish.unconfirmed) GeoLens may have accepted the publish. Check GeoLens before trying again. {why}")
+    format!("{UNCONFIRMED} GeoLens may have accepted the publish. Check GeoLens before trying again. {why}")
 }
 
 /// Opens the connection's login as a request to it would (reading one saved on this computer),
@@ -364,7 +372,8 @@ mod desktop {
         if found.len() > 1 {
             let maps: Vec<String> = found.iter().map(|(n, f)| format!("{n} ({})", f.map)).collect();
             return Err(format!(
-                "which dataset {} goes to is unclear: the maps of shared items {} each have their own dataset for it on this server; name the item of the map whose dataset to publish to (\"item\": {}), or publish this layer as new (\"asNew\": true), then name its item",
+                "{}which dataset {} goes to is unclear: the maps of shared items {} each have their own dataset for it on this server; name the item of the map whose dataset to publish to (\"item\": {}), or publish this layer as new (\"asNew\": true), then name its item",
+                super::SEVERAL_DATASETS,
                 layer.name,
                 maps.join(", "),
                 found.last().map_or(0, |(n, _)| *n),
@@ -618,11 +627,8 @@ mod desktop {
             ));
         }
         let exported = format!("Exported {full}");
-        let mut notes: Notes =
+        let notes: Notes =
             wrote.notes.into_iter().filter(|n| n.text != exported).map(|n| n.map_text(|t| t.replace(&full, &name))).collect();
-        if ext == "fgb" {
-            notes.extend(dates_note(&layer.name, &layer.dataset.fields));
-        }
         let count = |key: &str| wrote.answer.get(key).and_then(Value::as_u64).unwrap_or(0);
         Ok(Exported {
             bytes: std::fs::metadata(&path).map_err(|e| format!("{name}: {e}"))?.len(),
@@ -652,16 +658,21 @@ mod desktop {
         }
     }
 
-    /// What a FlatGeobuf upload does to date fields. None without any.
-    pub(super) fn dates_note(layer: &str, fields: &[rustgis_data::Field]) -> Option<Note> {
-        let dates = fields.iter().filter(|f| f.ty == rustgis_data::FieldType::Date);
-        let dates: Vec<String> = dates.map(|f| format!("'{}'", rustgis_data::loss::shown(&f.name))).collect();
+    /// The layer's date fields, by name.
+    pub(super) fn date_fields(layer: &rustgis_map::Layer) -> Vec<String> {
+        let dates = layer.dataset.fields.iter().filter(|f| f.ty == rustgis_data::FieldType::Date);
+        dates.map(|f| format!("'{}'", rustgis_data::loss::shown(&f.name))).collect()
+    }
+
+    /// What a FlatGeobuf upload does to the date fields `dates` of `name`, a layer or a map. None
+    /// without any.
+    pub(super) fn dates_note(name: &str, dates: Vec<String>) -> Option<Note> {
         let what = if dates.len() == 1 { "1 date field arrives".to_string() } else { format!("{} date fields arrive", dates.len()) };
         (!dates.is_empty()).then(|| {
             let listed = at_most(dates, 20, "field(s)").join(", ");
             Note::loss(
                 rustgis_data::loss::LossCode::ChangedDateType,
-                format!("{layer}: {what} as a date and time at midnight UTC, as FlatGeobuf has no date type: {listed}"),
+                format!("{name}: {what} as a date and time at midnight UTC, as FlatGeobuf has no date type: {listed}"),
             )
         })
     }
@@ -757,6 +768,9 @@ mod desktop {
             let exported = export(&plan.layer, plan.project_crs, caps.ext, &dir)?;
             drop(dir);
             notes.extend(exported.notes);
+            if caps.ext == "fgb" {
+                notes.extend(dates_note(&layer, date_fields(&plan.layer)));
+            }
             let fields: Vec<Value> =
                 plan.layer.dataset.fields.iter().map(|f| json!({"name": f.name, "type": f.ty.label(), "alias": f.alias})).collect();
             notes.push(format!("{layer}: fields hidden in the attribute table are published too"));
@@ -1174,7 +1188,7 @@ mod desktop {
     }
 
     /// `c`, or a space for a control character or a line separator.
-    fn on_one_line(c: char) -> char {
+    pub(super) fn on_one_line(c: char) -> char {
         if c.is_control() || matches!(c, '\u{2028}' | '\u{2029}') { ' ' } else { c }
     }
 
@@ -1432,6 +1446,9 @@ mod desktop {
             };
             let apply_url = logins::inherit(&plan.bound, &format!("{server}/ingest/manifest/apply"));
             let mut notes = exported.notes;
+            if caps.ext == "fgb" {
+                notes.extend(dates_note(&layer, date_fields(&plan.layer)));
+            }
             let dry = match cache::post_named_blocking(&apply_url, cache::Body::Json(&manifest(true)), WAIT)
                 .and_then(|a| entry_for(&a.bytes, &remote.dataset_key, true))
             {
