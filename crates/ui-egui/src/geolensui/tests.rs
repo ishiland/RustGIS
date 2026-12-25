@@ -22,8 +22,8 @@ struct Server {
     asked: Vec<(String, Value)>,
     /// The warnings a dry run gives: each one's code and message.
     warnings: Vec<(String, String)>,
-    /// The upload takes a while to answer.
-    slow_upload: bool,
+    /// The upload answers once the test sends on this, or drops it.
+    pause_upload: Option<mpsc::Receiver<()>>,
     refusal: Option<(&'static str, &'static str)>,
     apply_reply: Option<ApplyReply>,
     pause_apply: Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>,
@@ -63,8 +63,9 @@ impl GeoLens {
                     let Ok(mut stream) = stream else { return };
                     let Some((line, key, body)) = read(&mut stream) else { continue };
                     let (status, answer) = answer(&line, key.as_deref(), &body, &mut st.lock().unwrap());
-                    if line == "POST /api/ingest/upload" && st.lock().unwrap().slow_upload {
-                        std::thread::sleep(std::time::Duration::from_millis(1500)); // test-wait: room to cancel while the upload is under way
+                    let pause = (line == "POST /api/ingest/upload").then(|| st.lock().unwrap().pause_upload.take()).flatten();
+                    if let Some(resume) = pause {
+                        let _ = resume.recv();
                     }
                     if answer.is_empty() {
                         continue;
@@ -773,12 +774,14 @@ fn awkward_warnings_are_read_from_the_engines_own_sentence() {
     assert!(server.applied().is_empty());
 }
 
-/// Cancel stops a publish under way: here during its upload, so nothing is published.
+/// Cancel stays where it is when the progress bar appears, so one click on it is enough, and
+/// stops a publish under way: here during its upload, so nothing is published.
 #[test]
 fn cancel_stops_a_publish() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let server = GeoLens::new();
-    server.state.lock().unwrap().slow_upload = true;
+    let (resume, paused) = mpsc::channel();
+    server.state.lock().unwrap().pause_upload = Some(paused);
     let dir = tempfile::tempdir().unwrap();
     let mut h = harness();
     h.state_mut().reads_off_frame = true;
@@ -787,15 +790,28 @@ fn cancel_stops_a_publish() {
     click(&mut h, "Analyze");
     wait_landed(&mut h, "Analyze");
     h.state_mut().session.run("project.save", &json!({"path": dir.path().join("p.rgis")})).unwrap();
+    let progress = |h: &Harness<'static, RustGisApp>| crate::exportjob::progress_of(h.state(), super::PUBLISH).expect("the publish runs");
+
+    // The server's first answer is held, before any step has a count.
+    let held = server.state.lock().unwrap();
     click(&mut h, "Publish");
+    assert_eq!(progress(&h), (None, true));
+    let before = control(&h, "Cancel").rect();
+    drop(held);
     let end = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while !server.paths().contains(&"POST /api/ingest/upload".to_string()) {
         assert!(std::time::Instant::now() < end, "the publish never reached the upload: {:?}", server.paths());
         std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: the publish runs on the export's thread
         h.run_steps(1);
     }
-    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    h.run_steps(2);
+    assert!(progress(&h).0.is_some(), "the upload has a progress bar");
+    assert_eq!(control(&h, "Cancel").rect(), before, "the bar doesn't move Cancel");
+
     click(&mut h, "Cancel");
+    assert!(!progress(&h).1, "one click cancels");
+    resume.send(()).unwrap();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
     while h.state().ui.geolens.running.is_some() {
         assert!(std::time::Instant::now() < end, "Cancel didn't stop the publish");
         std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: the export's thread sees the cancel at its next check
@@ -1199,10 +1215,13 @@ fn a_publish_stopped_at_a_warning_is_not_said_as_an_error() {
     for open in [true, false] {
         h.run_steps(2);
         let (mark, made) = (h.state().session.notice_mark(), h.state().map.toasts_made);
+        // The server can't answer before the pane is closed.
+        let held = server.state.lock().unwrap();
         click(&mut h, "Publish");
         if !open {
             h.state_mut().run("ui.pane.geolens", json!({"close": true})).unwrap();
         }
+        drop(held);
         wait_landed(&mut h, "Publish");
         h.run_steps(2);
         assert_eq!(stop(&h).0, ["A053"]);
