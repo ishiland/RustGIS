@@ -1215,12 +1215,17 @@ fn linked_failure(context: &TestContext, failure: &Failure) -> String {
             i18n::fmt("{connected}, but its list of layers is too long for this test to check.", &[("connected", connected)])
         }
         _ => {
-            let (what, next) = crate::failureui::plain(failure);
+            // The server wrote the list's address, and resolving it may have cut a login repeated
+            // there in two, which no mask finds: neither it nor a reason that names one is shown.
+            let message = if failure.message.contains("://") { String::new() } else { failure.message.clone() };
+            let (what, next) = crate::failureui::plain(&Failure { url: String::new(), message, ..failure.clone() });
             let status = failure.status().map(|s| i18n::fmt(" (HTTP {status})", &[("status", &s.to_string())])).unwrap_or_default();
             i18n::fmt(
                 "{connected}, but its list of layers couldn't be read{status}. {what} {next}",
                 &[("connected", connected), ("status", &status), ("what", &what), ("next", &next)],
             )
+            .trim_end()
+            .to_string()
         }
     }
 }
@@ -1466,11 +1471,7 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
                 &[("connected", &context.connected)],
             ));
         }
-        Ok(TestAnswer::Linked(Err(mut failure))) => {
-            // The server wrote this address, and the message cuts it at its query (see `moved`).
-            failure.url = logins::scrub(&failure.url);
-            app.dialogs.error = Some(logins::scrub(&linked_failure(&context, &failure)));
-        }
+        Ok(TestAnswer::Linked(Err(failure))) => app.dialogs.error = Some(logins::scrub(&linked_failure(&context, &failure))),
         Ok(TestAnswer::Tile(sample, outcome)) => {
             let zoom = sample.zoom.to_string();
             match outcome {
@@ -3493,14 +3494,16 @@ mod tests {
     fn a_login_the_server_repeats_is_masked_in_all_a_test_says() {
         use rustgis_engine::render::rustgis_tiles::address::Origin;
         let _turn = crate::fetching::turn();
-        for key in [RIGHT, "RGSYNTH_first?second"] {
+        for key in [RIGHT, "RGSYNTH_first?second", "RGSYNTH_first#second", "RGSYNTH_first\\second"] {
             for (at, href, list, says) in [
                 ("https://landing-test.example/deep/KEY/api/", "collections", Err("HTTP 404"), "redirects to"),
                 ("https://other-landing-test.example/deep/KEY/api/", "collections", Err("HTTP 404"), "redirects to"),
                 ("https://landing-test.example/api", "/KEY/collections", Ok(r#"{"collections":[]}"#), "Connected to"),
                 ("https://landing-test.example/api", "/KEY/collections", Ok("KEY"), "something other than"),
                 ("https://landing-test.example/api", "/KEY/collections", Err("HTTP 404"), "couldn't be read"),
-                ("https://landing-test.example/api", "/KEY/collections", Err("KEY was not expected"), "couldn't be read"),
+                ("https://landing-test.example/api", "/KEY/collections", Err("KEY was not expected"), "was not expected"),
+                ("https://landing-test.example/api", "/KEY/collections", Err("ASKED: no such thing"), "The request failed."),
+                ("https://landing-test.example/api", "https://other-landing-test.example/KEY/list", Err("no such thing"), "no such thing"),
             ] {
                 let with_key = move |text: &str| text.replace("KEY", key);
                 cache::set_fetcher_with_origin(move |url, _, done, _| {
@@ -3511,7 +3514,8 @@ mod tests {
                             json!({"title":with_key("Town KEY"),"links":[{"rel":"data","type":"application/json","href":with_key(href)}]});
                         (with_key(at), Ok(body.to_string()))
                     } else {
-                        (clean, list.map(with_key).map_err(with_key))
+                        let error = |e: &str| with_key(e).replace("ASKED", &clean);
+                        (clean.clone(), list.map(with_key).map_err(error))
                     };
                     done(body.map(|body| cache::Fetched {
                         validators: Default::default(),
