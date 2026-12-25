@@ -59,6 +59,8 @@ pub struct State {
     pub cleared: bool,
     /// A Test cleared the password typed here after making this saved connection's token from it.
     pub kept: bool,
+    /// The login a Test of this saved connection passed with, for Save ([`login_passed`]).
+    passed: Option<Passed>,
     /// The form was opened to log in (Log In…): Save logs in even with no secret typed,
     /// using the connection's existing session login (or saved DB/S3 credentials).
     pub login: bool,
@@ -102,6 +104,15 @@ pub struct Generating {
     then_test: bool,
 }
 
+/// A login that passed a Test and what it passed for. The form's boxes stay empty, and as it
+/// holds a secret this has no Debug.
+struct Passed {
+    opened: u64,
+    form: Value,
+    /// The parameters `connection.login` takes for it.
+    login: Value,
+}
+
 /// Authority and form identity for one off-frame Test. Dropping the pending Test revokes its
 /// temporary login, including when a late download still owns the detached result slot.
 pub struct TestContext {
@@ -118,6 +129,8 @@ pub struct TestContext {
     /// The address the first document was read from after a redirect, when what it links to is
     /// found only from there.
     moved: Option<String>,
+    /// The login typed for a saved connection, as [`Passed`] keeps it if the Test passes.
+    typed: Option<Value>,
     _login: Option<web::TemporaryProbe>,
 }
 
@@ -957,6 +970,7 @@ pub fn start_test(app: &mut RustGisApp) {
     app.dialogs.error = None;
     app.dialogs.info = None;
     app.ui.connection.test = None;
+    app.ui.connection.passed = None;
     if let Some(e) = form_error(&app.ui.connection) {
         app.dialogs.error = Some(e);
         return;
@@ -1046,12 +1060,14 @@ pub fn start_test(app: &mut RustGisApp) {
         return;
     };
     let mut q = definition(&app.ui.connection);
+    let mut typed = None;
     let (url, login) = if temporary {
         q["auth"] = json!("none");
         if let Some(address) = &query_address {
             q["address"] = json!(address);
         }
-        let secret = match login_secret(&app.ui.connection) {
+        let mut params = json!({});
+        let secret = match secrets(&app.ui.connection, &mut params).and_then(|()| login_secret(&app.ui.connection)) {
             Ok(secret) => secret,
             Err(e) => {
                 clear_tested(&mut app.ui.connection);
@@ -1069,6 +1085,7 @@ pub fn start_test(app: &mut RustGisApp) {
             ..Default::default()
         };
         let result = web::temporary_probe(&connection, &secret, st.allow_insecure, url);
+        typed = st.id.is_some().then_some(params);
         clear_tested(&mut app.ui.connection);
         match result {
             Ok((url, login)) => (url, Some(login)),
@@ -1095,6 +1112,7 @@ pub fn start_test(app: &mut RustGisApp) {
         connected: String::new(),
         withheld: false,
         moved: None,
+        typed,
         _login: login,
     };
     let slot: Slot<Result<TestAnswer, String>> = Slot::default();
@@ -1364,10 +1382,18 @@ fn poll_requests(app: &mut RustGisApp) {
     }
 }
 
+/// Says that a Test passed, and keeps the login typed for a saved connection for Save.
+fn test_passed(app: &mut RustGisApp, context: TestContext, said: String) {
+    let TestContext { opened, form, typed, .. } = context;
+    app.ui.connection.passed = typed.map(|login| Passed { opened, form, login });
+    app.dialogs.info = Some(said);
+}
+
 pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
     poll_requests(app);
     poll_generating(app, ctx);
     if !matches!(app.dialogs.open, Some("newConnection" | "editConnection")) {
+        app.ui.connection.passed = None;
         if let Some((_, _, context)) = app.ui.connection.test.take() {
             if app.dialogs.open.is_none() {
                 app.dialogs.info = None;
@@ -1398,7 +1424,7 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
     };
     // Hold the temporary login while the answer is parsed too: response/error redaction still
     // needs it, and no saved login may be substituted during this anonymous command.
-    let Some((mut q, _, context)) = app.ui.connection.test.take() else { return };
+    let Some((mut q, _, mut context)) = app.ui.connection.test.take() else { return };
     app.dialogs.info = None;
     match result {
         Ok(TestAnswer::Document(bytes, at)) => {
@@ -1412,13 +1438,16 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
                             let moved = moved(&at, &bytes, next);
                             test_linked(app, next, said, TestContext { moved, ..context });
                         }
-                        None => app.dialogs.info = Some(said),
+                        None => test_passed(app, context, said),
                     }
                 }
                 Err(e) => app.dialogs.error = Some(logins::scrub(&e)),
             }
         }
-        Ok(TestAnswer::Linked(Ok(true))) => app.dialogs.info = Some(context.connected),
+        Ok(TestAnswer::Linked(Ok(true))) => {
+            let said = std::mem::take(&mut context.connected);
+            test_passed(app, context, said);
+        }
         // Any answer from the wrong address says nothing of the service or the login.
         Ok(TestAnswer::Linked(given)) if context.moved.is_some() && given.as_ref().map_or_else(|f| f.status().is_some(), |_| true) => {
             let address = context.moved.as_deref().unwrap_or_default();
@@ -1437,7 +1466,7 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
         Ok(TestAnswer::Tile(sample, outcome)) => {
             let zoom = sample.zoom.to_string();
             match outcome {
-                Outcome::Received => app.dialogs.info = Some(i18n::fmt("Received tile {z}/0/0.", &[("z", &zoom)])),
+                Outcome::Received => test_passed(app, context, i18n::fmt("Received tile {z}/0/0.", &[("z", &zoom)])),
                 Outcome::Missing => {
                     app.dialogs.error = Some(i18n::fmt(
                         "Server reachable, but no tile at {z}/0/0. Check the address and the layer's zoom range.",
@@ -1549,9 +1578,10 @@ fn clear_typed(st: &mut State) {
     st.secret_key.clear();
     st.session_token.clear();
     st.remember = false;
+    st.passed = None;
 }
 
-/// [`clear_typed`] for a Test, which keeps no typed login and leaves Remember as it was set.
+/// [`clear_typed`] for a Test, which leaves no typed login in the form and Remember as it was set.
 fn clear_tested(st: &mut State) {
     let remember = st.remember;
     if typed_secrets(st) {
@@ -1559,6 +1589,14 @@ fn clear_tested(st: &mut State) {
     }
     clear_typed(st);
     st.remember = remember;
+}
+
+/// Whether Save takes the login the last Test passed with: the form is as it was tested, nothing
+/// is typed over it, and it isn't to be remembered, which takes a typed login.
+fn login_passed(app: &RustGisApp) -> bool {
+    let st = &app.ui.connection;
+    let same = |p: &Passed| p.opened == app.session.opened && p.form == definition(st);
+    !st.remember && !typed_secrets(st) && st.passed.as_ref().is_some_and(same)
 }
 
 /// Whether Save would lose a login a Test cleared from this form. A token the Test made for the
@@ -1573,7 +1611,7 @@ fn login_lost(app: &RustGisApp) -> bool {
         // A form that can't be saved says why itself.
         saved.zip(login_definition(st).ok()).is_none_or(|(saved, form)| rustgis_engine::connections::same_login(saved, &form))
     };
-    st.cleared || st.kept && (st.remember || !same())
+    st.cleared && !login_passed(app) || st.kept && (st.remember || !same())
 }
 
 /// The connection a web login typed in the form is for.
@@ -1589,7 +1627,7 @@ fn login_definition(st: &State) -> Result<Connection, String> {
     Ok(rustgis_engine::connections::clean(connection)?.0)
 }
 
-/// Saves the definition, then logs in when a secret is typed, or the form was opened to log in
+/// Saves the definition, then logs in when a secret is typed or passed a Test, or the form was opened to log in
 /// (using this connection's session or saved credentials). Secrets are remembered only when
 /// asked. A login that worked with a warning keeps the dialog open to say so.
 fn save(app: &mut RustGisApp) -> Result<(), String> {
@@ -1636,7 +1674,8 @@ fn save(app: &mut RustGisApp) -> Result<(), String> {
         return Err(tl!("Type the password to remember it on this computer.").into());
     }
     let adopts = service && st.request.as_ref().is_some_and(|r| r.kind == WEB && r.reason == LoginReason::Connection);
-    let wants_login = typed_secrets(st) || (st.login && (keys_mode || service) && st.id.is_some()) || adopts;
+    let passed = login_passed(app);
+    let wants_login = passed || typed_secrets(st) || (st.login && (keys_mode || service) && st.id.is_some()) || adopts;
     let mut p = definition(st);
     let command = if let Some(id) = &st.id {
         p["id"] = json!(id);
@@ -1678,7 +1717,8 @@ fn save(app: &mut RustGisApp) -> Result<(), String> {
         crate::connectiontree::refresh(app, Some(&id));
         return Ok(());
     }
-    let mut login = json!({"id": id});
+    let mut login = app.ui.connection.passed.take().filter(|_| passed).map_or_else(|| json!({}), |p| p.login);
+    login["id"] = json!(id);
     secrets(&app.ui.connection, &mut login)?;
     let database = DATABASE_KINDS.contains(&app.ui.connection.kind.as_str());
     if database || service && store {
@@ -2151,6 +2191,8 @@ pub fn dialog(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
     if changed {
         // A late download may finish, but its detached slot cannot report on the edited form.
         st.test = None;
+        // The login that passed was tested for the form as it was.
+        st.passed = None;
         // Edited again: back to saving.
         st.warned = None;
         app.dialogs.info = None;
@@ -2204,6 +2246,7 @@ pub fn dialog(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
         });
     }
     if logout && let Some(id) = app.ui.connection.id.clone() {
+        app.ui.connection.passed = None;
         match app.run("connection.logout", json!({"id":id})) {
             Ok(_) => app.dialogs.info = Some(tl!("Logged out. Log in explicitly to use this connection again.").into()),
             Err(e) => app.dialogs.error = Some(translated(&e)),
@@ -3319,7 +3362,10 @@ mod tests {
         // token does, Remember, what is changed after the Test, whether Save goes on at once)
         for (typed, kept, remember, change, saves) in [
             ("", false, false, "", true),
-            (RIGHT, false, false, "", false),
+            // A login that passed is Save's while the form is as it was tested.
+            (RIGHT, false, false, "", true),
+            (RIGHT, false, false, "name", false),
+            (RIGHT, false, false, "key", false),
             (RIGHT, false, true, "", false),
             ("", true, false, "", true),
             ("", true, false, "name", true),
@@ -3355,9 +3401,90 @@ mod tests {
                 save(&mut app).unwrap();
             }
             let c = app.session.connections.find(&id).unwrap().clone();
-            let login = if saves { "RGSYNTH_first_login" } else { RIGHT };
+            let login = if saves && typed.is_empty() { "RGSYNTH_first_login" } else { RIGHT };
             assert_eq!(web::known_secret(&mut app.session, &c).unwrap().expose(), login, "{remember} {change}");
             assert_eq!(c.remembered, remember, "{change}");
+        }
+    }
+
+    #[test]
+    fn save_takes_the_login_that_passed_for_a_saved_connection_for_this_session_only() {
+        let _turn = crate::fetching::turn();
+        landing_service(Ok(r#"{"collections":[]}"#), "/api/collections");
+        for auth in ["basic", "header", "query", "arcgis"] {
+            for scheme in ["https", "http"] {
+                let mut app = RustGisApp::with_sample();
+                app.session.database_logins.set_store(Some(std::sync::Arc::new(rustgis_engine::data::secrets::MemorySecrets::new())));
+                let params = json!({"kind":"ogcapi","address":format!("{scheme}://landing-test.example/api"),"auth":auth,"user":"reader",
+                    "keyName":if matches!(auth, "header" | "query") { "town_key" } else { "" }});
+                let id = app.run("connection.new", params).unwrap()["id"].as_str().unwrap().to_string();
+                let key = match auth {
+                    "basic" => "password",
+                    "arcgis" => "token",
+                    _ => "apiKey",
+                };
+                let mut first = json!({"id":id,"remember":true,"allowInsecure":true});
+                first[key] = json!("RGSYNTH_first_login");
+                app.run("connection.login", first).unwrap();
+
+                open_edit(&mut app, &id).unwrap();
+                type_login(&mut app.ui.connection, RIGHT);
+                app.ui.connection.allow_insecure = scheme == "http";
+                start_test(&mut app);
+                finish_test(&mut app);
+                assert_eq!(app.dialogs.error, None, "{auth} {scheme}");
+                assert!(!typed_secrets(&app.ui.connection), "the form keeps no login: {auth}");
+                assert!(!login_lost(&app), "{auth} {scheme}");
+                save(&mut app).unwrap();
+
+                let c = app.session.connections.find(&id).unwrap().clone();
+                let given = |app: &mut RustGisApp| match auth {
+                    "arcgis" => arcgis_token::Credential::parse(web::known_secret(&mut app.session, &c).unwrap().expose())
+                        .unwrap()
+                        .token
+                        .expose()
+                        .to_string(),
+                    _ => web::known_secret(&mut app.session, &c).unwrap().expose().to_string(),
+                };
+                assert_eq!(given(&mut app), RIGHT, "{auth} {scheme}");
+                assert!(!app.session.log.entries().any(|e| e.params.to_string().contains(RIGHT)), "{auth} {scheme}");
+                // What this computer remembers is still the first one.
+                app.run("connection.logout", json!({"id":id})).unwrap();
+                app.run("connection.login", json!({"id":id})).unwrap();
+                assert_eq!(given(&mut app), "RGSYNTH_first_login", "{auth} {scheme}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_login_that_passed_is_dropped_with_what_it_was_tested_for() {
+        let _turn = crate::fetching::turn();
+        landing_service(Ok(r#"{"collections":[]}"#), "/api/collections");
+        for then in ["another project", "a refused test", "closed"] {
+            let mut app = RustGisApp::with_sample();
+            typed_form(&mut app, "ogcapi", "header", "RGSYNTH_first_login");
+            save(&mut app).unwrap();
+            let c = app.session.connections.connections[0].clone();
+            open_edit(&mut app, &c.id).unwrap();
+            type_login(&mut app.ui.connection, RIGHT);
+            start_test(&mut app);
+            finish_test(&mut app);
+            assert!(!login_lost(&app));
+            match then {
+                "another project" => app.session.opened += 1,
+                "a refused test" => {
+                    type_login(&mut app.ui.connection, "RGSYNTH_wrong_login");
+                    start_test(&mut app);
+                    finish_test(&mut app);
+                    assert!(app.dialogs.error.is_some());
+                }
+                _ => {
+                    app.dialogs.open = None;
+                    poll(&mut app, &egui::Context::default());
+                }
+            }
+            assert!(save(&mut app).unwrap_err().contains("cleared the login"), "{then}");
+            assert_eq!(web::known_secret(&mut app.session, &c).unwrap().expose(), "RGSYNTH_first_login", "{then}");
         }
     }
 
@@ -3525,6 +3652,7 @@ mod tests {
                 connected: String::new(),
                 withheld: false,
                 moved: None,
+                typed: None,
                 _login: None,
             };
             app.ui.connection.test = Some((json!({}), Slot::default(), context));
