@@ -49,6 +49,8 @@ struct Selection {
     opened: u64,
     map: u64,
     layer: u32,
+    /// The item must name the layer, so a rename ends what was found or stopped on before it.
+    name: String,
     layer_instance: u64,
     source_revision: u64,
     rows: Rows,
@@ -257,6 +259,7 @@ fn key(app: &RustGisApp) -> Option<Key> {
         opened: app.session.opened,
         map: map.instance_id(),
         layer,
+        name: name.clone(),
         layer_instance: source.instance_id(),
         source_revision: source.replacement_revision(),
         rows: Rows(source.dataset.features.allocation_key()),

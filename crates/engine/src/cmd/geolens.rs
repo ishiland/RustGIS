@@ -531,6 +531,19 @@ mod desktop {
         }
     }
 
+    /// What Analyze says of the date fields a FlatGeobuf upload changes. None without any.
+    pub(super) fn dates_note(layer: &str, fields: &[rustgis_data::Field]) -> Option<String> {
+        let dates = fields.iter().filter(|f| f.ty == rustgis_data::FieldType::Date);
+        let dates: Vec<String> = dates.map(|f| format!("'{}'", rustgis_data::loss::shown(&f.name))).collect();
+        let what = if dates.len() == 1 { "1 date field arrives".to_string() } else { format!("{} date fields arrive", dates.len()) };
+        (!dates.is_empty()).then(|| {
+            format!(
+                "{layer}: {what} as a date and time at midnight UTC, as FlatGeobuf has no date type: {} (publish.dates)",
+                at_most(dates, 20, "field(s)").join(", ")
+            )
+        })
+    }
+
     pub(super) fn analyze_work(s: &Session, p: &Value) -> Result<Work, String> {
         let as_new = flag(p, "asNew")?;
         let mut plan = plan(s, p, as_new)?;
@@ -565,6 +578,9 @@ mod desktop {
             let fields: Vec<Value> =
                 plan.layer.dataset.fields.iter().map(|f| json!({"name": f.name, "type": f.ty.label(), "alias": f.alias})).collect();
             notes.push(format!("{layer}: fields hidden in the attribute table are published too"));
+            if caps.ext == "fgb" {
+                notes.extend(dates_note(&layer, &plan.layer.dataset.fields).map(Note::plain));
+            }
             if exported.features == 0 {
                 notes.push(Note::plain(format!("{layer} has no features with a shape to publish (publish.empty)")));
             }
@@ -785,15 +801,25 @@ mod desktop {
         }
     }
 
-    /// The comma-separated tags of `text`, each once, or why they are refused. GeoLens keeps tags in
-    /// lower case, so two that differ only in case are one.
+    /// The comma-separated tags of `text`, each once, or why they are refused.
     pub fn tags(text: &str) -> Result<Vec<String>, String> {
+        each_tag(text.split(','))
+    }
+
+    /// The tags of a list, each once, or why they are refused: a tag can't hold a comma.
+    fn listed_tags(list: &[&str]) -> Result<Vec<String>, String> {
+        if let Some((i, tag)) = list.iter().enumerate().find(|(_, tag)| tag.contains(',')) {
+            return Err(format!("Tag {} (\"{}\") has a comma. Give each tag as an entry of its own.", i + 1, one_line(tag, MAX_TAG)));
+        }
+        each_tag(list.iter().copied())
+    }
+
+    /// `tags` as they are sent. GeoLens keeps tags in lower case, so two that differ only in case
+    /// are one.
+    fn each_tag<'a>(tags: impl Iterator<Item = &'a str>) -> Result<Vec<String>, String> {
         let mut seen = std::collections::HashSet::new();
-        let tags: Vec<String> = text
-            .split(',')
-            .map(|tag| cleaned(&tag.replace('\n', " ")))
-            .filter(|tag| !tag.is_empty() && seen.insert(tag.to_lowercase()))
-            .collect();
+        let tags: Vec<String> =
+            tags.map(|tag| cleaned(&tag.replace('\n', " "))).filter(|tag| !tag.is_empty() && seen.insert(tag.to_lowercase())).collect();
         if tags.len() > MAX_TAGS {
             return Err(format!("There are {} tags. The limit is {MAX_TAGS}.", tags.len()));
         }
@@ -812,7 +838,7 @@ mod desktop {
         const TAGS: &str = "tags must be comma-separated text or a list of text";
         let tagged = match p.get("tags") {
             None | Some(Value::Null) => Vec::new(),
-            Some(Value::Array(list)) => tags(&list.iter().map(Value::as_str).collect::<Option<Vec<_>>>().ok_or(TAGS)?.join(","))?,
+            Some(Value::Array(list)) => listed_tags(&list.iter().map(Value::as_str).collect::<Option<Vec<_>>>().ok_or(TAGS)?)?,
             Some(v) => tags(v.as_str().ok_or(TAGS)?)?,
         };
         Ok((about, tagged))
@@ -960,7 +986,7 @@ mod desktop {
     fn lost_nothing(details: &Value) -> bool {
         details["dropped_features"] == 0
             && details["clipped_features"] == 0
-            && matches!(details["clip_skipped"], Value::Null | Value::Bool(false))
+            && matches!(details.get("clip_skipped"), None | Some(Value::Bool(false)))
     }
 
     /// GeoLens's import warning `kind` as a sentence; none for a kind or details not known here.
@@ -1392,7 +1418,7 @@ mod desktop {
             assert_eq!(flagged(json!(false), 0), "nothing");
             assert!(flagged(json!(true), 0).contains("didn't check the shapes"));
             // A flag that can't be read doesn't hide the warning, nor what it counts.
-            for flag in [json!("true"), json!(1), json!({})] {
+            for flag in [json!(null), json!("true"), json!(1), json!({})] {
                 assert_eq!(flagged(flag.clone(), 0), "GeoLens gave no readable text for its import warning mercator_clip");
                 assert!(flagged(flag, 2).contains("2 crossing them were cut"));
             }
@@ -1445,7 +1471,12 @@ mod desktop {
             let numbered = |n: usize| (0..n).map(|n| n.to_string()).collect::<Vec<_>>().join(",");
             assert_eq!(tags(&format!("{},0", numbered(100))).unwrap().len(), 100, "a repeated tag doesn't count");
             assert_eq!(tags(&numbered(101)).unwrap_err(), "There are 101 tags. The limit is 100.");
-            assert_eq!(details(&json!({"tags": ["a", "b,a"]})).unwrap().1, ["a", "b"]);
+            assert_eq!(details(&json!({"tags": ["a", " b", "A", ""]})).unwrap().1, ["a", "b"]);
+            assert_eq!(details(&json!({"tags": "a, b,a"})).unwrap().1, ["a", "b"]);
+            assert_eq!(
+                details(&json!({"tags": ["a", "Roads, minor"]})).unwrap_err(),
+                "Tag 2 (\"Roads, minor\") has a comma. Give each tag as an entry of its own."
+            );
             assert_eq!(details(&json!({"description": null})).unwrap(), (String::new(), Vec::new()));
             assert!(details(&json!({"description": 4})).is_err() && details(&json!({"tags": [4]})).is_err());
         }

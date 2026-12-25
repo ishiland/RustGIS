@@ -56,6 +56,8 @@ struct Behaviour {
     apply_errors: bool,
     /// How many warnings without a message or kind a completed job lists.
     untold_job_warnings: usize,
+    /// Take no FlatGeobuf, only GeoPackages.
+    only_gpkg: bool,
 }
 
 #[derive(Default)]
@@ -94,6 +96,7 @@ impl GeoLens {
             errors: 0,
             apply_errors: false,
             untold_job_warnings: 0,
+            only_gpkg: false,
         }));
         let (st, be) = (state.clone(), behaviour.clone());
         std::thread::spawn(move || {
@@ -166,7 +169,7 @@ fn answer(asked: &Asked, st: &mut State, be: &Behaviour) -> (u16, String) {
         ("GET", "/api/capabilities/") => {
             let caps = json!({
                 "publish_contract": be.contract,
-                "upload": {"max_file_size_bytes": 1 << 20, "allowed_extensions": [".fgb", ".gpkg", ".zip"], "presigned": false},
+                "upload": {"max_file_size_bytes": 1 << 20, "allowed_extensions": if be.only_gpkg { vec![".gpkg"] } else { vec![".fgb", ".gpkg", ".zip"] }, "presigned": false},
                 "status_order": ["draft", "ready", "internal", "published"],
                 "flags": {"require_metadata_for_publish": false},
                 "me": {"username": "publisher", "permissions": ["read", "upload"], "key": {"scope": "publish", "expires_at": null}},
@@ -1252,6 +1255,44 @@ fn geolens_refuses_an_item_two_layers_of_one_name_and_id_could_have() {
     s.run("map.activate", &json!({"name": "Plan"})).unwrap();
     assert_eq!(crate::cmd::geolens::reusable_item(&s, &server.api, id), Some(1));
     assert_eq!(s.run("share.analyzeGeoLens", &named).unwrap()["datasetKey"], first["datasetKey"]);
+}
+
+/// FlatGeobuf has no date type: Analyze says once which fields change, and Publish goes ahead.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn geolens_analyze_names_the_date_fields_flatgeobuf_changes() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("dates");
+    let (mut s, c) = session(&server, &d);
+    let said = |s: &mut Session, layer: &str| -> Vec<String> {
+        let mark = s.notice_mark();
+        s.run("share.analyzeGeoLens", &json!({"connection": c, "layer": layer})).unwrap();
+        s.notices_since(mark).iter().filter(|n| n.text.contains("(publish.dates)")).map(|n| n.text.clone()).collect()
+    };
+    assert_eq!(said(&mut s, "pontos"), Vec::<String>::new());
+    let dated = d.0.join("dated.geojson");
+    std::fs::write(
+        &dated,
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"built":"2026-03-05","seen":"2026-03-05T10:00:00","closed":"2026-04-01"},"geometry":{"type":"Point","coordinates":[1,1]}}]}"#,
+    )
+    .unwrap();
+    s.run("layer.addData", &json!({"path": dated})).unwrap();
+    // GeoJSON has no dates, so its text is made some.
+    for f in &mut s.map_mut().layers.iter_mut().find(|l| l.name == "dated").unwrap().dataset.fields {
+        f.ty = if f.name == "seen" { rustgis_data::FieldType::DateTime } else { rustgis_data::FieldType::Date };
+    }
+    assert_eq!(
+        said(&mut s, "dated"),
+        [
+            "dated: 2 date fields arrive as a date and time at midnight UTC, as FlatGeobuf has no date type: 'built', 'closed' (publish.dates)"
+        ]
+    );
+    s.run("project.save", &json!({"path": d.0.join("dates.rgis")})).unwrap();
+    s.run("share.publishGeoLens", &json!({"connection": c, "layer": "dated"})).unwrap();
+    assert_eq!(server.applied().len(), 1);
+    server.behaviour.lock().unwrap().only_gpkg = true;
+    assert_eq!(said(&mut s, "dated"), Vec::<String>::new(), "a GeoPackage keeps dates");
 }
 
 #[cfg(not(target_arch = "wasm32"))]

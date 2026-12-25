@@ -482,6 +482,29 @@ fn edits_hide_the_previous_preview_and_warning_without_replacing_the_item() {
     assert!(server.applied().is_empty());
 }
 
+#[test]
+fn renaming_the_layer_drops_the_warning_but_not_a_finished_publish() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    server.state.lock().unwrap().warnings = vec![edited("Cities")];
+    let dir = tempfile::tempdir().unwrap();
+    let mut h = analyzed(&server, &dir.path().join("rename.rgis"));
+    let rename = |h: &mut Harness<'static, RustGisApp>, from: &str, to: &str| {
+        h.state_mut().session.run("layer.rename", &json!({"layer": from, "name": to})).unwrap();
+        h.run_steps(2);
+    };
+    click(&mut h, "Publish");
+    assert!(h.query_by_label("Accept and Publish").is_some());
+    rename(&mut h, "Cities", "Towns");
+    assert!(h.query_by_label("Accept and Publish").is_none());
+    assert!(h.query_by_label("What would be published").is_none());
+    rename(&mut h, "Towns", "Cities");
+    click(&mut h, "Accept and Publish");
+    assert!(h.query_by_label("Copy Link").is_some());
+    rename(&mut h, "Cities", "Towns");
+    assert!(h.query_by_label("Copy Link").is_some());
+}
+
 /// `item` as a publish of unknown outcome leaves it: sent from the open project, and nothing else.
 fn sent_from(
     mut item: rustgis_engine::cmd::sharing::SharedItem,

@@ -302,13 +302,15 @@ way, also in the status bar, and what it shows stays while the pane is closed. T
 say what each step does, as commands.
 
 **Description** and **Tags** are optional; separate tags with commas. GeoLens takes up to 5000
-characters of description and 100 of each tag, and RustGIS sends at most 100 tags. Over a
-limit, nothing is published until you shorten the text, and the pane says so under the field.
-When a field is empty, RustGIS sends nothing for it and a republish keeps what the dataset
-already has. A typed description goes with every publish while the project is open. When
-GeoLens applies the publish, it replaces the dataset's, including one edited in GeoLens, with
-no warning. Tags are added to the dataset's own, so remove one in GeoLens. RustGIS doesn't save
-this text in the project. In a command, give them as `"description"` and `"tags"`.
+characters of description and 100 of each tag, and RustGIS sends at most 100 tags. Over a limit,
+nothing is published until you shorten the text, and the pane says so under the field. When a field
+is empty, RustGIS sends nothing for it and a republish keeps what the dataset already has. A typed
+description goes with every publish while the project is open. When GeoLens applies the publish, it
+replaces the dataset's, including one edited in GeoLens, with no warning. Tags are added to the
+dataset's own, so remove one in GeoLens. RustGIS doesn't save this text in the project. A repeated
+tag is sent once, and control characters are sent as spaces (line breaks in the description are
+kept), without a notice. In a command, give them as `"description"` and `"tags"`; tags are
+comma-separated text or a list, and a list entry that holds a comma is refused.
 
 It needs a saved OGC API connection to the server's `/api` address (`https://gis.example.org/api`),
 its login an API key with the `publish` scope in the `X-Api-Key` header:
@@ -381,9 +383,9 @@ before copying it, so that the copy asks before updating that dataset. If the pr
 before the answer came, its item doesn't record that. A connection added or changed, or another
 project opened, while the server works doesn't turn a publish it accepted into a failure.
 
-FlatGeobuf has no date type, so a date field arrives as a date and time at midnight UTC, which
-Analyze doesn't mention. When the server takes no FlatGeobuf, RustGIS sends a GeoPackage, which
-keeps a date a date.
+FlatGeobuf has no date type, so a date field arrives as a date and time at midnight UTC. Analyze
+names those fields in one notice (`publish.dates`), which doesn't stop the publish. When the server
+takes no FlatGeobuf, RustGIS sends a GeoPackage, which keeps a date a date, and there is no notice.
 
 Errors RustGIS finds itself carry a code of its own, such as `publish.scope` or `publish.size`;
 codes such as `A053` come from GeoLens.
