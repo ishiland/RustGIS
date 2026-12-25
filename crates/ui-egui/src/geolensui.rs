@@ -321,7 +321,7 @@ fn item(app: &RustGisApp, selection: &Selection, name: &str) -> Item {
 fn must_ask(app: &RustGisApp, server: &str) -> bool {
     let opened = app.session.opened;
     !app.ui.geolens.trusted.iter().any(|(o, s)| *o == opened && same_server(s, server))
-        && app.session.project.shared.iter().filter(|i| i.kind == KIND).filter_map(|i| i.remote.as_ref()).any(|r| {
+        && app.session.project.shared.iter().filter_map(|i| i.remote.as_ref()).any(|r| {
             same_server(&r.server, server)
                 && app.session.connections.find(&r.connection).is_none_or(|c| !same_server(api_address(&c.address), server))
         })

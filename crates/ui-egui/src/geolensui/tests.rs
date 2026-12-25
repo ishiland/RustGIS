@@ -1295,6 +1295,19 @@ fn a_late_refusal_and_its_update_question_stay_with_the_original_item() {
     assert_eq!(applied[0]["datasets"][0]["key"].as_str(), Some(fresh.as_str()));
 }
 
+/// A map published from another computer names its server too.
+#[test]
+fn a_server_only_a_published_map_names_is_asked_about_first() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let mut h = harness();
+    project_item(&mut h, &server);
+    h.state_mut().session.project.shared[0].kind = "geolensMap".into();
+    click(&mut h, "Analyze");
+    assert!(h.query_by_label_contains("through a connection this computer doesn't have").is_some());
+    assert!(server.paths().is_empty(), "nothing is sent while it asks");
+}
+
 /// A project that names a server it was published to from another computer asks before the
 /// first request to it, and sends nothing until the user agrees.
 #[test]
