@@ -22,7 +22,7 @@ use sha2::Digest;
 use super::desktop::{
     Capabilities, Ended, Exported, MAX_ACCEPT, Message, Scratch, UNSAVED, UPLOAD_WAIT, WAIT, acceptable, accepted, at_most, capabilities,
     connect, dataset_id, date_fields, dates_note, export, flag, follow, mark_sent, new_key, on_server_dataset, one_line, page, refusal,
-    refused_status, refused_why, same_server, saved_with, unique_map, valid_key, wrote,
+    refused_request, refused_status, refused_why, same_server, saved_with, unique_map, valid_key, wrote,
 };
 use super::map::{self, Shows};
 use super::style::{Loss, LossKind};
@@ -1371,7 +1371,8 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
                     &logins::inherit(&bound, &format!("{server}/ingest/upload")),
                     cache::Body::File { field: "file", name: &exported.name, path: &exported.path },
                     UPLOAD_WAIT,
-                )?;
+                )
+                .map_err(refused_request)?;
                 let _ = std::fs::remove_file(&exported.path);
                 let job = serde_json::from_slice::<Value>(&posted.bytes)
                     .ok()
@@ -1481,7 +1482,7 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
         let keys: Vec<&str> = sent.iter().map(|u| u.key.as_str()).collect();
         // One dry run answers for the datasets and the map together. Nothing is published until
         // it is clean or its warnings are accepted, so every way out here cancels the uploads.
-        let warned = apply(&apply_url, &manifest(true, true)).and_then(|a| checked(&a, true, &keys, Some(&key))).and_then(
+        let warned = apply(&apply_url, &manifest(true, true)).map_err(refused_request).and_then(|a| checked(&a, true, &keys, Some(&key))).and_then(
             |(entries, dry_map)| {
                 if let Some((e, u)) = entries.iter().zip(&sent).find(|(e, _)| refused(e)) {
                     return Err(format!("{}: {}", u.layer, refusal(&server, e)));
@@ -1563,7 +1564,7 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
             let (applied, first_map) = match apply(&apply_url, &manifest(false, true)) {
                 Err(e) if refused_status(&e) => {
                     cancel_all(&sent);
-                    return Err(e);
+                    return Err(refused_request(e));
                 }
                 answer => match answer.and_then(|a| checked(&a, false, &keys, Some(&key))) {
                     Ok(results) => results,
@@ -1682,10 +1683,14 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
             None => {
                 let answer = match apply(&apply_url, &manifest(false, false)) {
                     Err(e) if refused_status(&e) => {
+                        let e = refused_request(e);
                         return if record.datasets.is_empty() {
                             Err(e)
                         } else {
-                            Ok(record.stopped(with_changes(notes, &first, &server), format!("{e}. {}{NO_MAP}", what_went(&rows))))
+                            Ok(record.stopped(
+                                with_changes(notes, &first, &server),
+                                format!("{}. {}{NO_MAP}", e.trim_end_matches('.'), what_went(&rows)),
+                            ))
                         };
                     }
                     answer => answer.and_then(|a| checked(&a, false, &[], Some(&key))),

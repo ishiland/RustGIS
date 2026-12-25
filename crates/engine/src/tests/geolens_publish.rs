@@ -4162,3 +4162,33 @@ fn geolens_says_what_is_wrong_with_the_login_instead_of_the_servers_answer() {
     );
     assert!(server.asked().is_empty(), "nothing is asked without the key");
 }
+
+/// A map's requests refused for the login, or for a reason the server gives, are said as a layer's
+/// are; once the datasets are in, with what went.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_map_publish_says_a_refused_request_in_words() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("map-refused");
+    let (mut s, c) = map_session(&server, &d);
+    let refuse = |path: &'static str, status: u16, detail: &str| {
+        server.behaviour.lock().unwrap().instead = Some((path, status, json!({"detail": detail, "status": status})));
+    };
+    for path in ["/api/ingest/upload", "/api/ingest/manifest/apply"] {
+        refuse(path, 401, "Not authenticated");
+        let error = publish_map(&mut s, &c, json!({})).unwrap_err();
+        assert!(error.starts_with("(publish.login) GeoLens didn't accept the connection's API key"), "{path}: {error}");
+        refuse(path, 403, "Uploads are closed");
+        let error = publish_map(&mut s, &c, json!({})).unwrap_err();
+        assert_eq!(error, "GeoLens refused the request: Uploads are closed (http status 403)", "{path}");
+    }
+    server.behaviour.lock().unwrap().instead = None;
+    for (part, sent) in [("datasets", 1), ("maps", 2)] {
+        server.behaviour.lock().unwrap().fail = Some((part, 401));
+        server.forget();
+        let error = publish_map(&mut s, &c, json!({})).unwrap_err();
+        assert!(error.starts_with("(publish.login) GeoLens didn't accept") && !error.contains(".."), "{part}: {error}");
+        assert_eq!(server.applied().len(), sent, "{part}: {error}");
+    }
+}

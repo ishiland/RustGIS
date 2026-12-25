@@ -590,7 +590,7 @@ mod desktop {
 
     /// The error `e` of a request as the user is told it: a refused login as [`bad_key`], another
     /// refusal by the reason in the server's answer instead of the answer itself.
-    fn refused_request(e: String) -> String {
+    pub(super) fn refused_request(e: String) -> String {
         let Some(status) = cache::http_status(&e) else { return e };
         if status == 401 {
             return bad_key();
