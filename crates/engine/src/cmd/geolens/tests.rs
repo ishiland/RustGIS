@@ -421,6 +421,22 @@ fn a_view_and_its_bookmarks_keep_the_way_they_face_and_their_tilt() {
 }
 
 #[test]
+fn a_view_past_the_zooms_geolens_shows_is_listed() {
+    let (mut m, _) = map_with(POLYGONS, "parcels");
+    let mut listed = |res: f64| {
+        m.camera = rustgis_map::Camera::new(rustgis_geom::Coord::new(0.0, 0.0), res);
+        let p = map::plan(&m, "k", &|l: &Layer| Shows::Upload(format!("k-l{}", l.id)), &[]);
+        (p.entry["view"]["zoom"].as_f64().unwrap(), p.loss.iter().any(|l| l.path == "settings" && l.detail.contains("wider than zoom 1")))
+    };
+    // Zoom 0 is 78,271.5 metres a pixel, and each zoom halves it.
+    for (res, zoom, said) in
+        [(78_271.5, 0.0, true), (39_135.0, 1.0, false), (0.0187, 22.0, false), (0.0093, 23.0, true), (0.001, 24.0, true)]
+    {
+        assert_eq!(listed(res), (zoom, said), "{res}");
+    }
+}
+
+#[test]
 fn a_layer_that_cant_be_selected_keeps_its_pop_ups_where_the_mode_shows_them() {
     use rustgis_map::PopupMode;
     let (mut m, id) = map_with(POLYGONS, "parcels");

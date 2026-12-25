@@ -24,6 +24,8 @@ const MAX_BOOKMARKS: usize = 100;
 const BOOKMARK_VIEW: (f64, f64) = (1280.0, 800.0);
 /// The most GeoLens tilts a map, in degrees; it answers a steeper view with a warning.
 const MAX_PITCH: f64 = 60.0;
+/// The zooms GeoLens's map goes to; it takes a view from 0 to 24, and shows one past these at the nearest.
+const VIEW_ZOOMS: std::ops::RangeInclusive<f64> = 1.0..=22.0;
 
 /// What a layer's map layer shows.
 #[derive(Clone, Debug, PartialEq)]
@@ -206,6 +208,8 @@ pub(super) fn plan(m: &Map, map_key: &str, shows: &dyn Fn(&Layer) -> Shows, base
             }
         }
     }
+    let view = view_of(m);
+    let zoom = view.as_ref().and_then(|v| v["zoom"].as_f64());
     let steep = std::iter::once(&m.camera).chain(m.bookmarks.iter().map(|b| &b.camera)).any(|c| c.pitch > MAX_PITCH);
     let settings: Vec<&str> = [
         (m.projection != rustgis_map::Projection::WebMercator, "its projection (GeoLens draws Web Mercator)"),
@@ -219,6 +223,7 @@ pub(super) fn plan(m: &Map, map_key: &str, shows: &dyn Fn(&Layer) -> Shows, base
             "pop-ups of only the layer selected in the Layers pane (GeoLens shows every layer's)",
         ),
         (steep, "a view or bookmark tilted past 60 degrees (GeoLens tilts to 60)"),
+        (zoom.is_some_and(|z| !VIEW_ZOOMS.contains(&z)), "a view closer than zoom 22 or wider than zoom 1 (GeoLens's map stops there)"),
     ]
     .into_iter()
     .filter_map(|(on, what)| on.then_some(what))
@@ -236,7 +241,7 @@ pub(super) fn plan(m: &Map, map_key: &str, shows: &dyn Fn(&Layer) -> Shows, base
     }
     let mut entry =
         json!({"key": map_key, "name": clip(&m.name, MAX_NAME, "RustGIS map"), "styling": "replace_if_unedited", "layers": layers});
-    if let Some(v) = view_of(m) {
+    if let Some(v) = view {
         entry["view"] = v;
     }
     if let Some((_, id)) = basemap {
