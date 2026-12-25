@@ -4211,7 +4211,7 @@ fn a_map_publish_says_which_datasets_were_gone_and_made_again() {
     s.run("project.save", &json!({"path": d.0.join("m.rgis")})).unwrap();
     s.run("share.publishGeoLens", &json!({"connection": c, "layer": "pontos"})).unwrap();
     analyze_map(&mut s, &c);
-    let mut gone = |s: &mut Session| -> Vec<String> {
+    let gone = |s: &mut Session| -> Vec<String> {
         let mark = s.notice_mark();
         publish_map(s, &c, json!({})).unwrap();
         s.notices_since(mark).iter().filter(|n| n.text.contains("is gone")).map(|n| n.text.clone()).collect()
@@ -4259,7 +4259,7 @@ fn a_map_analyze_says_a_scale_limit_shifts_with_latitude() {
     let server = GeoLens::new();
     let d = dir("map-scales");
     let (mut s, c) = map_session(&server, &d);
-    let mut said = |s: &mut Session| {
+    let said = |s: &mut Session| {
         let mark = s.notice_mark();
         analyze_map(s, &c);
         s.notices_since(mark).iter().filter(|n| n.text.contains("at the equator")).count()
