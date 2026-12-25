@@ -1217,7 +1217,10 @@ fn linked_failure(context: &TestContext, failure: &Failure) -> String {
         _ => {
             // The server wrote the list's address, and resolving it may have cut a login repeated
             // there in two, which no mask finds: neither it nor a reason that names one is shown.
-            let message = if failure.message.contains("://") { String::new() } else { failure.message.clone() };
+            // With a login the browser's reason starts with that address: the rest is kept.
+            let named = format!("{}: ", rustgis_engine::sources::address_in_message(&failure.url));
+            let reason = failure.message.strip_prefix(&named).unwrap_or(&failure.message);
+            let message = if reason.contains("://") { String::new() } else { reason.to_string() };
             let (what, next) = crate::failureui::plain(&Failure { url: String::new(), message, ..failure.clone() });
             let status = failure.status().map(|s| i18n::fmt(" (HTTP {status})", &[("status", &s.to_string())])).unwrap_or_default();
             i18n::fmt(
@@ -3531,6 +3534,29 @@ mod tests {
                 assert!(said.contains(says), "{says}: {said}");
                 assert!(!said.contains("RGSYNTH") && !said.contains("second"), "{said}");
             }
+        }
+        cache::clear_fetcher();
+    }
+
+    #[test]
+    fn a_failed_list_keeps_the_browsers_reason_without_the_address_before_it() {
+        let _turn = crate::fetching::turn();
+        for href in ["/api/collections", "/RGSYNTH_first#second/collections"] {
+            cache::set_fetcher(move |url, done| {
+                let clean = logins::inner(cache::split_download_limit(&url).0).to_string();
+                done(if clean.split('?').next().is_some_and(|path| path.ends_with("/api")) {
+                    Ok(json!({"title":"Town","links":[{"rel":"data","type":"application/json","href":href}]}).to_string().into_bytes())
+                } else {
+                    Err(format!("{clean}: the browser couldn't reach it (the server doesn't accept requests from web pages)"))
+                });
+            });
+            let mut app = RustGisApp::with_sample();
+            typed_form(&mut app, "ogcapi", "header", "RGSYNTH_first#second");
+            start_test(&mut app);
+            finish_test(&mut app);
+            let said = app.dialogs.error.clone().unwrap_or_default();
+            assert!(said.contains("The request failed. the browser couldn't reach it (the server doesn't accept"), "{href}: {said}");
+            assert!(!said.contains("://") && !said.contains("RGSYNTH"), "{href}: {said}");
         }
         cache::clear_fetcher();
     }
