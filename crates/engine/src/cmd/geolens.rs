@@ -1374,7 +1374,6 @@ mod desktop {
                         // key, so even then the item stays marked as sent.
                         if failed.is_none() {
                             i.path = link.clone().unwrap_or_else(|| i.path.clone());
-                            (i.source, i.name) = (layer.clone(), layer.clone());
                             (i.updated, i.bytes, i.this_session) = (crate::cmd::sharing::now(), bytes, true);
                         }
                     }

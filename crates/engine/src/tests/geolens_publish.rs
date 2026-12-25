@@ -1020,6 +1020,32 @@ fn geolens_publish_finds_a_renamed_layers_item_when_named() {
     assert_eq!(again["datasetId"], "dataset-1", "{again}");
 }
 
+/// A rename leaves the item its old name until Analyze names the item for the layer again. When
+/// both happen while a publish runs, its end keeps the new name.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn geolens_publish_keeps_the_name_analyze_gave_its_item_meanwhile() {
+    use crate::analysis::control::Control;
+    use crate::cmd::exports::{export_land, export_start};
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("renamed-meanwhile");
+    let (mut s, c) = session(&server, &d);
+    let first = s.run("share.analyzeGeoLens", &json!({"connection": c})).unwrap();
+    s.run("project.save", &json!({"path": d.0.join("m.rgis")})).unwrap();
+    let names = |s: &Session| -> Vec<(String, String)> { geolens_items(s).into_iter().map(|i| (i.source, i.name)).collect() };
+    let run = export_start(&mut s, "share.publishGeoLens", &json!({"connection": c})).unwrap();
+    let started = run.started();
+    let done = run.run(&Control::new());
+    s.run("layer.rename", &json!({"layer": "pontos", "name": "points"})).unwrap();
+    assert_eq!(names(&s), [("pontos".to_string(), "pontos".to_string())]);
+    s.run("share.analyzeGeoLens", &json!({"connection": c, "layer": "points", "item": first["item"]})).unwrap();
+    export_land(&mut s, started, done).unwrap();
+    assert_eq!(names(&s), [("points".to_string(), "points".to_string())]);
+    let again = s.run("share.publishGeoLens", &json!({"connection": c, "layer": "points"})).unwrap();
+    assert_eq!((again["status"].as_str(), again["datasetId"].as_str()), (Some("updated"), Some("dataset-1")), "{again}");
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn geolens_publish_keeps_the_dataset_when_its_job_cant_be_followed() {
