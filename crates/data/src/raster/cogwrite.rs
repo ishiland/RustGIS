@@ -1884,11 +1884,11 @@ pub fn write_file(r: &Raster, band: usize, path: &Path) -> Result<CogInfo> {
 }
 
 /// Writes `bands` of `r` to `path` as [`write_file`] does, as the red, green and blue of a colour
-/// image, in that order, then its alpha when there are more than three. They are read where they
-/// are, so no band is copied.
+/// image, in that order, then its alpha when there are four. They are read where they are, so no
+/// band is copied.
 pub fn write_file_rgb(r: &Raster, bands: &[usize], path: &Path) -> Result<CogInfo> {
-    if bands.len() < 3 || bands.iter().any(|b| *b >= r.bands.len()) {
-        return Err(err("a colour image needs three bands of the raster"));
+    if !matches!(bands.len(), 3 | 4) || bands.iter().any(|b| *b >= r.bands.len()) {
+        return Err(err("a colour image needs three bands of the raster, or four with its alpha"));
     }
     check_placed(r)?;
     write_file_with(path, |w| write_plan_to(r, &colour_plan(r, bands.to_vec(), bands.len() > 3), Flavour::Auto, w))
@@ -2635,7 +2635,10 @@ mod tests {
             let firsts: Vec<f32> = back.bands.iter().map(|b| b.data[0]).collect();
             assert_eq!(firsts, picked.iter().map(|b| *b as f32 * 10.0 + 5.0).collect::<Vec<_>>());
         }
-        assert!(write_file_rgb(&r, &[0, 1], &path).is_err() && write_file_rgb(&r, &[0, 1, 5], &path).is_err());
+        // Too few, one the raster doesn't have, and a fifth, which has no place in a colour image.
+        for refused in [&[0, 1][..], &[0, 1, 5], &[0, 1, 2, 3, 4]] {
+            assert!(write_file_rgb(&r, refused, &path).is_err(), "{refused:?}");
+        }
     }
 
     #[test]

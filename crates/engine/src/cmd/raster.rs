@@ -5107,8 +5107,10 @@ fn geotiff_note(
 }
 
 /// What a GeoTIFF of `bands` of `r` (`every`: all of them) keeps, changes or leaves out; `which`
-/// says which bands they are, when they aren't all.
+/// says which bands they are, when they aren't all. A band a colour image has twice is said once.
 fn bands_note(r: &Raster, bands: &[usize], every: bool, which: &str, summary: Option<&raster::ExportSummary>) -> String {
+    let mut seen = std::collections::HashSet::new();
+    let bands: Vec<usize> = bands.iter().copied().filter(|b| seen.insert(*b)).collect();
     let mut note = match r.overview {
         Some((fw, fh)) => format!(" (the {} × {} overview of the {fw} × {fh} raster)", r.width, r.height),
         None => String::new(),
@@ -5135,12 +5137,8 @@ fn bands_note(r: &Raster, bands: &[usize], every: bool, which: &str, summary: Op
                 "; no-data {nodata} written as NaN (a valid alpha value scaled to the float file's 0–1 would equal it)"
             ));
         }
-    } else {
-        // A colour image can have one band in two places.
-        let kept = bands.iter().collect::<std::collections::BTreeSet<_>>().len();
-        if kept < r.bands.len() {
-            note.push_str(&format!("; {kept} of its {} bands written ({which})", r.bands.len()));
-        }
+    } else if bands.len() < r.bands.len() {
+        note.push_str(&format!("; {} of its {} bands written ({which})", bands.len(), r.bands.len()));
     }
     // The file keeps the first written band's class names only (as dataset `CLASS_` items).
     let unnamed: Vec<String> =
@@ -5148,7 +5146,7 @@ fn bands_note(r: &Raster, bands: &[usize], every: bool, which: &str, summary: Op
     if !unnamed.is_empty() {
         note.push_str(&format!("; the class names of band(s) {} aren't written: a GeoTIFF keeps the first band's", unnamed.join(", ")));
     }
-    let spaced = raster::gdal_metadata_changed(r, bands);
+    let spaced = raster::gdal_metadata_changed(r, &bands);
     if spaced > 0 {
         note.push_str(&format!("; {spaced} band or class name(s) held control characters, written as spaces"));
     }
