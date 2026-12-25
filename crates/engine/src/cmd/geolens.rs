@@ -1125,6 +1125,20 @@ mod desktop {
         Ok((about, tagged))
     }
 
+    /// How a publish stopped at warnings with the codes `warned` goes ahead: with those and the ones
+    /// it already accepted in `accept`, as each publish accepts only what it lists.
+    pub(super) fn to_go_ahead<'a>(accept: &'a [String], mut warned: impl Iterator<Item = &'a String> + Clone) -> String {
+        let codes: std::collections::BTreeSet<&String> = accept.iter().chain(warned.clone()).collect();
+        if warned.any(|c| !acceptable(c)) {
+            "A warning without a code such as A053 can't be accepted: change what it names and publish again".into()
+        } else if codes.len() > MAX_ACCEPT {
+            format!("A publish can accept at most {MAX_ACCEPT} different warning codes: change what the warnings name and publish again")
+        } else {
+            let codes: Vec<String> = codes.iter().map(|c| format!("\"{c}\"")).collect();
+            format!("Publish again with \"accept\": [{}] to go ahead", codes.join(", "))
+        }
+    }
+
     /// Whether `code` is one `accept` takes: `A` and three digits.
     pub(super) fn acceptable(code: &str) -> bool {
         code.len() == 4 && code.starts_with('A') && code.chars().skip(1).all(|d| d.is_ascii_digit())
@@ -1553,21 +1567,8 @@ mod desktop {
             let unaccepted: Vec<&Message> = messages.iter().filter(|m| m.severity == "warning" && !accept.contains(&m.code)).collect();
             if !unaccepted.is_empty() {
                 cancel();
-                let mut codes: Vec<String> = unaccepted.iter().filter(|m| !m.code.is_empty()).map(|m| format!("\"{}\"", m.code)).collect();
-                codes.sort();
-                codes.dedup();
                 let said = at_most(unaccepted.iter().map(|m| m.said(&server)).collect(), 20, "warning(s)");
-                let then = if unaccepted.iter().any(|m| !acceptable(&m.code)) {
-                    "A warning without a code such as A053 can't be accepted: change what it names and publish again".to_string()
-                } else if accept.iter().chain(unaccepted.iter().map(|m| &m.code)).collect::<std::collections::HashSet<_>>().len()
-                    > MAX_ACCEPT
-                {
-                    format!(
-                        "A publish can accept at most {MAX_ACCEPT} different warning codes: change what the warnings name and publish again"
-                    )
-                } else {
-                    format!("Publish again with \"accept\": [{}] to go ahead", codes.join(", "))
-                };
+                let then = to_go_ahead(&accept, unaccepted.iter().map(|m| &m.code));
                 return Err(format!(
                     "{}{}. {then}, or publish it as new (share.analyzeGeoLens with \"asNew\": true, then share.publishGeoLens with the \"item\" it answers)",
                     super::STOPPED_AT_WARNINGS,

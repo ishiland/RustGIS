@@ -11,7 +11,6 @@
 //! From the first request that can change the server on, the item is marked as sent however the run
 //! ends.
 
-use std::collections::HashSet;
 use std::path::Path;
 
 use rustgis_data::GeometryType;
@@ -20,9 +19,9 @@ use serde_json::{Value, json};
 use sha2::Digest;
 
 use super::desktop::{
-    Capabilities, Ended, Exported, MAX_ACCEPT, Message, Scratch, UNSAVED, UPLOAD_WAIT, WAIT, acceptable, accepted, at_most, capabilities,
-    connect, dataset_id, date_fields, dates_note, export, flag, follow, mark_sent, new_key, on_server_dataset, one_line, page, refusal,
-    refused_request, refused_status, refused_why, same_server, saved_with, unique_map, valid_key, wrote,
+    Capabilities, Ended, Exported, Message, Scratch, UNSAVED, UPLOAD_WAIT, WAIT, accepted, at_most, capabilities, connect, dataset_id,
+    date_fields, dates_note, export, flag, follow, mark_sent, new_key, on_server_dataset, one_line, page, refusal, refused_request,
+    refused_status, refused_why, same_server, saved_with, to_go_ahead, unique_map, valid_key, wrote,
 };
 use super::map::{self, Shows};
 use super::style::{Loss, LossKind};
@@ -1591,20 +1590,8 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
         };
         if !warned.is_empty() {
             cancel_all(&sent);
-            let mut codes: Vec<String> =
-                warned.iter().filter(|s| !s.message.code.is_empty()).map(|s| format!("\"{}\"", s.message.code)).collect();
-            codes.sort();
-            codes.dedup();
             let said = at_most(grouped(&warned, &server), 20, "warning(s)");
-            let then = if warned.iter().any(|s| !acceptable(&s.message.code)) {
-                "A warning without a code such as A053 can't be accepted: change what it names and publish again".to_string()
-            } else if accept.iter().chain(warned.iter().map(|s| &s.message.code)).collect::<HashSet<_>>().len() > MAX_ACCEPT {
-                format!(
-                    "A publish can accept at most {MAX_ACCEPT} different warning codes: change what the warnings name and publish again"
-                )
-            } else {
-                format!("Publish again with \"accept\": [{}] to go ahead", codes.join(", "))
-            };
+            let then = to_go_ahead(&accept, warned.iter().map(|s| &s.message.code));
             return Err(format!("{}{}. {then}, or {AS_NEW}", super::STOPPED_AT_WARNINGS, said.join("; ")));
         }
         if let Err(e) = rustgis_data::progress::check() {

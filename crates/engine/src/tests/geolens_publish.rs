@@ -657,7 +657,7 @@ fn geolens_publish_stops_at_a_warning_and_goes_ahead_with_it_accepted() {
     assert_eq!(geolens_items(&s)[0].remote.as_ref().unwrap().dataset_id, None);
 
     let error = s.run("share.publishGeoLens", &json!({"layer": "pontos", "connection": c, "accept": ["A099"]})).unwrap_err();
-    assert!(error.contains("\"accept\": [\"A053\"]"), "another code doesn't accept it: {error}");
+    assert!(error.contains("\"accept\": [\"A053\", \"A099\"]"), "another code doesn't accept it, and stays accepted: {error}");
     let published = s.run("share.publishGeoLens", &json!({"layer": "pontos", "connection": c, "accept": ["A053"]})).unwrap();
     assert_eq!(published["status"], "created", "{published}");
     assert_eq!(server.applied().len(), 1);
@@ -1909,7 +1909,8 @@ fn geolens_publish_checks_every_warning_and_says_how_many_it_leaves_unshown() {
     assert!(error.contains("81 more warning(s) not shown") && error.contains("\"accept\": [\"A053\", \"A054\"]"), "{error}");
     // The 101st warning, past those accepted, still stops the publish.
     let error = s.run("share.publishGeoLens", &json!({"connection": c, "accept": ["A053"]})).unwrap_err();
-    assert!(error.contains("(A054)") && error.contains("\"accept\": [\"A054\"]"), "{error}");
+    assert!(error.contains("(A054)") && !error.contains("(A053)"), "{error}");
+    assert!(error.contains("\"accept\": [\"A053\", \"A054\"]"), "{error}");
     assert!(server.applied().is_empty());
 
     server.behaviour.lock().unwrap().job_warnings = 51;
@@ -2321,6 +2322,12 @@ fn geolens_map_republish_stops_before_taking_a_layer_off_the_map_until_accepted(
     let error = s.run("share.publishGeoLens", &json!({"connection": c, "target": "webMap"})).unwrap_err();
     assert!(error.contains("Layer 'outros' is no longer in the map") && error.contains("\"A059\""), "{error}");
     assert!(server.applied().is_empty(), "only the dry run was sent");
+
+    // Stopped again by another warning, it says both codes: the first is needed again.
+    server.behaviour.lock().unwrap().warnings = vec!["A053"];
+    let error = publish_map(&mut s, &c, json!({"accept": ["A059"]})).unwrap_err();
+    assert!(!error.contains("(A059)") && error.contains("\"accept\": [\"A053\", \"A059\"]"), "{error}");
+    server.behaviour.lock().unwrap().warnings.clear();
 
     server.forget();
     let done = s.run("share.publishGeoLens", &json!({"connection": c, "target": "webMap", "accept": ["A059"]})).unwrap();
