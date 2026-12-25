@@ -3174,7 +3174,12 @@ impl Layer {
             let strokes = entries.first().map(|e| e.strokes.as_slice()).filter(|s| !s.is_empty()).unwrap_or(&self.line_strokes);
             entries.extend(s.legend(like, strokes));
         }
-        // Proportional Symbols' rows draw the layer's marks at each size, as the map does.
+        self.with_row_marks(entries)
+    }
+
+    /// Proportional Symbols' own rows with the layer's marks at each row's size, as the map draws
+    /// them; other `entries` as they are.
+    pub fn with_row_marks(&self, mut entries: Vec<symbology::LegendEntry>) -> Vec<symbology::LegendEntry> {
         if let Renderer::Proportional { base, .. } = &self.renderer
             && !self.graphics
             && !self.line_strokes.is_empty()
