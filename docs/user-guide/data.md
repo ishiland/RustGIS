@@ -1332,8 +1332,9 @@ For a new web-service connection, enter its Basic password or header/query API k
 saving. The test uses only the entered login, not a saved service login or an S3 session login
 at the same address.
 For an `http://` address, tick the confirmation before sending the login unencrypted. After a test
-starts, RustGIS clears the password or key and the confirmation from the form; enter them again
-if you want to save a session login. The test does not save the connection or retain its login.
+starts, RustGIS clears the password, key or token and the confirmation from the form. The empty box
+says so, and **Save** asks you to type the login again instead of saving the connection without it.
+The test does not save the connection or retain its login.
 Test status masks echoed login credentials, and the command log keeps response sizes rather than
 response bodies.
 For an existing service connection, save changes to its address or login definition before testing.
