@@ -1183,15 +1183,17 @@ pub(super) fn export_raster(
     let name = format!("{}.tif", crate::cmd::sharing::safe(&l.name));
     let path = dir.0.join(&name);
     let full = path.display().to_string();
-    let band = super::style::drawn_band(l, r);
-    // An RGB renderer's own bands, in its order, as a colour raster of their own.
-    let colour = super::style::rgb_bands(l, r)
-        .map(|bands| r.with_only_bands(&bands, rustgis_data::raster::ColorHint::Rgb { alpha: bands.len() > 3 }));
-    let (r, band) = match &colour {
-        Some(c) => (c, 0),
-        None => (r, band),
+    let wrote = match super::style::rgb_bands(l, r) {
+        // An RGB renderer's own bands, in its order, as a colour raster of their own.
+        Some(bands) => crate::cmd::raster::write_rgb_geotiff(r, &bands, &full, "the bands the layer draws are published")?,
+        None => crate::cmd::raster::write_geotiff_with_guidance(
+            r,
+            super::style::drawn_band(l, r),
+            true,
+            &full,
+            "the band the layer draws is published",
+        )?,
     };
-    let wrote = crate::cmd::raster::write_geotiff_with_guidance(r, band, true, &full, "the band the layer draws is published")?;
     let exported = format!("Exported {full}");
     let notes = wrote.notes.into_iter().filter(|n| n.text != exported).map(|n| n.map_text(|t| t.replace(&full, &name))).collect();
     Ok(super::desktop::Exported {

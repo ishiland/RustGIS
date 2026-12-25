@@ -2202,52 +2202,6 @@ impl Raster {
         self.bands.len()
     }
 
-    /// This raster with `bands` of it, in that order, drawn as `color`: only their samples are
-    /// copied. An index past its bands is skipped.
-    pub fn with_only_bands(&self, bands: &[usize], color: ColorHint) -> Raster {
-        let bands: Vec<usize> = bands.iter().copied().filter(|b| *b < self.bands.len()).collect();
-        // A list by band holds nothing, or a value for each band.
-        fn pick<T: Clone>(all: &[T], bands: &[usize]) -> Vec<T> {
-            bands.iter().filter_map(|b| all.get(*b).cloned()).collect()
-        }
-        Raster {
-            name: self.name.clone(),
-            width: self.width,
-            height: self.height,
-            bands: pick(&self.bands, &bands),
-            transform: self.transform,
-            crs: self.crs,
-            nodata: self.nodata,
-            color,
-            data_type: self.data_type.clone(),
-            source: self.source.clone(),
-            #[cfg(not(target_arch = "wasm32"))]
-            source_file: self.source_file.clone(),
-            #[cfg(not(target_arch = "wasm32"))]
-            source_pam: self.source_pam.clone(),
-            overview: self.overview,
-            scan_orientation: self.scan_orientation,
-            step: self.step,
-            posts: self.posts,
-            georeferenced: self.georeferenced,
-            crs_assumed: self.crs_assumed,
-            crs_given: self.crs_given,
-            lost: self.lost.clone(),
-            rounded: pick(&self.rounded, &bands),
-            rounded_some: pick(&self.rounded_some, &bands),
-            copyright: self.copyright.clone(),
-            white_is_zero: self.white_is_zero,
-            sample_bits: self.sample_bits,
-            in_physical_units: self.in_physical_units,
-            applied_scales: pick(&self.applied_scales, &bands),
-            scales: pick(&self.scales, &bands),
-            undef_kept: self.undef_kept,
-            unscaled_said: self.unscaled_said.clone(),
-            transformer: self.transformer.clone(),
-            extent: self.extent,
-        }
-    }
-
     /// Whether band `b` holds values rounded when its source was read: counted in `rounded`, or
     /// marked in `rounded_some` with no count.
     pub fn band_rounded(&self, b: usize) -> bool {
@@ -4136,16 +4090,6 @@ pub(crate) mod tests {
         assert_eq!(r.file_size(), (6, 10));
         r.scan_orientation = Some(Orientation::Rotate180);
         assert_eq!(r.file_size(), (10, 6));
-    }
-
-    #[test]
-    fn with_only_bands_takes_them_in_the_order_given() {
-        let bands = (0..4).map(|b| vec![f64::from(b) as _; 4]).collect();
-        let r = Raster::new("s", 2, 2, bands, unreferenced(2, 2), Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
-        let picked = r.with_only_bands(&[2, 0, 9, 3], ColorHint::Rgb { alpha: false });
-        assert_eq!(picked.band_count(), 3);
-        assert_eq!([0, 1, 2].map(|b| picked.bands[b].data[0]), [2.0, 0.0, 3.0]);
-        assert_eq!((picked.width, picked.height, picked.color), (2, 2, ColorHint::Rgb { alpha: false }));
     }
 
     /// A part given in whole pixels of the full image is those pixels at the full size, whatever
