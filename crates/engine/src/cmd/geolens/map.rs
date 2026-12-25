@@ -18,6 +18,8 @@ const MAX_NAME: usize = 255;
 const MAX_TITLE: usize = 500;
 /// Most layers one map takes.
 pub(super) const MAX_MAP_LAYERS: usize = 200;
+/// Most field titles one dataset takes.
+const MAX_ATTRIBUTES: usize = 500;
 /// Most bookmarks one map takes.
 const MAX_BOOKMARKS: usize = 100;
 /// The view a bookmark's extent is taken from, in logical pixels.
@@ -122,7 +124,8 @@ fn bookmark_extent(c: &rustgis_map::Camera) -> rustgis_geom::Extent {
 }
 
 /// The map's bookmarks as extents in longitude and latitude, each what a 1280 × 800 view of its
-/// camera shows, with the way it faces and tilts; one whose corners have no longitude and latitude is left out.
+/// camera shows, with the way it faces and tilts. One whose corners have no longitude and latitude
+/// is left out.
 fn bookmarks_of(m: &Map) -> Vec<Value> {
     m.bookmarks
         .iter()
@@ -147,7 +150,6 @@ fn bookmarks_of(m: &Map) -> Vec<Value> {
                 mark
             })
         })
-        .take(MAX_BOOKMARKS)
         .collect()
 }
 
@@ -234,11 +236,17 @@ pub(super) fn plan(m: &Map, map_key: &str, shows: &dyn Fn(&Layer) -> Shows, base
     if let Some((_, id)) = basemap {
         entry["basemap_style"] = json!(id);
     }
-    let marks = bookmarks_of(m);
-    if marks.len() < m.bookmarks.len() {
-        let left = m.bookmarks.len() - marks.len();
-        let why = format!("{left} bookmarks aren't published: GeoLens takes {MAX_BOOKMARKS}, each with a place in longitude and latitude");
-        loss.push(map_loss("bookmarks", LossKind::SymbolStyle, why));
+    let mut marks = bookmarks_of(m);
+    let unplaced = m.bookmarks.len() - marks.len();
+    let past = marks.len().saturating_sub(MAX_BOOKMARKS);
+    marks.truncate(MAX_BOOKMARKS);
+    for (left, why) in [
+        (unplaced, "what they show has no extent in longitude and latitude".to_string()),
+        (past, format!("GeoLens takes {MAX_BOOKMARKS} for a map")),
+    ] {
+        if left > 0 {
+            loss.push(map_loss("bookmarks", LossKind::SymbolStyle, format!("{left} bookmark(s) aren't published: {why}")));
+        }
     }
     if !marks.is_empty() {
         entry["bookmarks"] = Value::Array(marks);
@@ -293,14 +301,21 @@ fn layer_entry(m: &Map, l: &Layer, shows: Shows, popups: bool, uploads: &mut Vec
     let key = layer_key(l.id, &shows);
     let dataset = match shows {
         Shows::Upload(k) => {
-            let attributes = l
+            let mut attributes: Vec<Value> = l
                 .dataset
                 .fields
                 .iter()
                 .filter_map(|f| f.alias.as_deref().map(str::trim).filter(|a| !a.is_empty() && *a != f.name).map(|a| (f, a)))
-                .take(500)
                 .map(|(f, a)| json!({"source_name": f.name, "title": clip(a, MAX_TITLE, &f.name)}))
                 .collect();
+            let past = attributes.len().saturating_sub(MAX_ATTRIBUTES);
+            if past > 0 {
+                attributes.truncate(MAX_ATTRIBUTES);
+                let why = format!(
+                    "{past} field alias(es) aren't published, so GeoLens shows those fields' names: it takes {MAX_ATTRIBUTES} for a dataset"
+                );
+                losses.add("fields", LossKind::SymbolStyle, why);
+            }
             uploads.push(Upload { key: k.clone(), title: clip(&l.name, MAX_TITLE, "Layer"), raster, attributes });
             json!({"dataset_key": k})
         }

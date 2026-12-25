@@ -420,6 +420,41 @@ fn a_view_and_its_bookmarks_keep_the_way_they_face_and_their_tilt() {
     assert!(tilts(&p), "{:?}", p.loss);
 }
 
+#[test]
+fn bookmarks_and_field_aliases_left_out_are_counted_by_their_reason() {
+    let (mut m, id) = map_with(POLYGONS, "parcels");
+    let planned = |m: &Map| {
+        let p = map::plan(m, "k", &|l: &Layer| Shows::Upload(format!("k-l{}", l.id)), &[]);
+        let said = |path: &str| p.loss.iter().filter(|l| l.path.ends_with(path)).map(|l| l.detail.clone()).collect::<Vec<_>>();
+        (p.entry["bookmarks"].as_array().map_or(0, Vec::len), p.uploads[0].attributes.len(), said("bookmarks"), said("fields"))
+    };
+    let at = |x: f64| rustgis_map::Bookmark::new("Here", rustgis_map::Camera::new(rustgis_geom::Coord::new(x, 0.0), 10.0));
+    let (unplaced, past) = (
+        "3 bookmark(s) aren't published: what they show has no extent in longitude and latitude",
+        "2 bookmark(s) aren't published: GeoLens takes 100 for a map",
+    );
+    // Those without a place take none of the hundred.
+    m.bookmarks = (0..103).map(|i| at(if i < 3 { f64::NAN } else { 0.0 })).collect();
+    assert_eq!(planned(&m), (100, 0, vec![unplaced.to_string()], vec![]));
+    m.bookmarks.extend([at(0.0), at(0.0)]);
+    assert_eq!(planned(&m), (100, 0, vec![unplaced.to_string(), past.to_string()], vec![]));
+    m.bookmarks.drain(..3);
+    assert_eq!(planned(&m), (100, 0, vec![past.to_string()], vec![]));
+
+    m.bookmarks.clear();
+    for n in [500, 512] {
+        let field = |i: usize| {
+            let mut f = rustgis_data::Field::new(format!("f{i}"), rustgis_data::FieldType::Text);
+            f.alias = Some(format!("Field {i}"));
+            f
+        };
+        m.layer_mut(id).unwrap().dataset.fields = (0..n).map(field).collect();
+        let (_, titles, _, said) = planned(&m);
+        assert_eq!((titles, said.len()), (500, usize::from(n > 500)), "{said:?}");
+        assert!(said.iter().all(|s| s.starts_with("12 field alias(es) aren't published") && s.contains("takes 500")), "{said:?}");
+    }
+}
+
 /// A map of parcels (in a group), streets and a graphics layer, under two web tile layers.
 fn atlas() -> Map {
     let (mut m, parcels) = map_with(POLYGONS, "parcels");
