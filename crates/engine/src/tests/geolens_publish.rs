@@ -65,6 +65,8 @@ struct Behaviour {
     untold_job_warnings: usize,
     /// Take no FlatGeobuf, only GeoPackages.
     only_gpkg: bool,
+    /// Take no format for features.
+    no_vector: bool,
     /// The version the capabilities give.
     version: &'static str,
     /// The map id an applied manifest gives, in place of the map's own.
@@ -168,6 +170,7 @@ impl GeoLens {
             apply_errors: false,
             untold_job_warnings: 0,
             only_gpkg: false,
+            no_vector: false,
             version: "1.36.0",
             map_id: None,
             tif: true,
@@ -255,7 +258,11 @@ fn answer(asked: &Asked, st: &mut State, be: &Behaviour) -> (u16, String) {
     let job = |n: usize| format!("00000000-0000-4000-8000-{n:012}");
     match (asked.method.as_str(), asked.path.as_str()) {
         ("GET", "/api/capabilities/") => {
-            let mut extensions = if be.only_gpkg { vec![".gpkg"] } else { vec![".fgb", ".gpkg", ".zip"] };
+            let mut extensions = match be.only_gpkg {
+                _ if be.no_vector => Vec::new(),
+                true => vec![".gpkg"],
+                false => vec![".fgb", ".gpkg", ".zip"],
+            };
             if be.tif {
                 extensions.push(".tif");
             }
@@ -2427,14 +2434,9 @@ fn geolens_map_publish_stops_at_a_dry_run_warning_and_on_a_server_without_maps()
     assert!(error.contains("name the map"), "{error}");
 }
 
+/// Adds the raster layer dem, of two bands.
 #[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn geolens_map_publish_sends_a_raster_layer_as_a_cloud_optimised_geotiff() {
-    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    let before = scratch_folders();
-    let server = GeoLens::new();
-    let d = dir("map-raster");
-    let (mut s, c) = session(&server, &d);
+fn add_raster(s: &mut Session) -> u32 {
     let transform = rustgis_data::raster::GeoTransform { origin_x: 0.0, origin_y: 2.0, pixel_width: 1.0, pixel_height: -1.0 };
     let r = rustgis_data::raster::Raster::new(
         "dem",
@@ -2449,7 +2451,44 @@ fn geolens_map_publish_sends_a_raster_layer_as_a_cloud_optimised_geotiff() {
     )
     .unwrap();
     let tif = rustgis_data::raster::geotiff::write(&r, 0).unwrap();
-    let id = s.map_mut().add_raster("dem", rustgis_map::RasterLayer::from_bytes(r, "dem.tif", tif));
+    s.map_mut().add_raster("dem", rustgis_map::RasterLayer::from_bytes(r, "dem.tif", tif))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_map_of_rasters_publishes_to_a_server_that_takes_no_vector_format() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("map-raster-only");
+    let (mut s, c) = session(&server, &d);
+    s.run("layer.remove", &json!({"layer": "pontos"})).unwrap();
+    add_raster(&mut s);
+    s.run("project.save", &json!({"path": d.0.join("r.rgis")})).unwrap();
+    server.behaviour.lock().unwrap().no_vector = true;
+    analyze_map(&mut s, &c);
+    assert_eq!(publish_map(&mut s, &c, json!({})).unwrap()["status"], "created");
+
+    // Features can't go there, which is said before anything is sent.
+    let refused = "the server takes neither FlatGeobuf nor GeoPackage uploads (publish.format)";
+    add_layer(&mut s, &d, "x", POINTS);
+    assert_eq!(s.run("share.analyzeGeoLens", &json!({"connection": c, "target": "webMap"})).unwrap_err(), refused);
+    server.behaviour.lock().unwrap().no_vector = false;
+    analyze_map(&mut s, &c);
+    server.behaviour.lock().unwrap().no_vector = true;
+    server.forget();
+    assert_eq!(publish_map(&mut s, &c, json!({})).unwrap_err(), refused);
+    assert_eq!(server.paths(), ["GET /api/capabilities/"]);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn geolens_map_publish_sends_a_raster_layer_as_a_cloud_optimised_geotiff() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let before = scratch_folders();
+    let server = GeoLens::new();
+    let d = dir("map-raster");
+    let (mut s, c) = session(&server, &d);
+    let id = add_raster(&mut s);
     // The layer draws its second band: that is the band published.
     s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().style.renderer =
         rustgis_map::RasterRenderer::Stretch { band: 1, ramp: rustgis_map::Ramp::Viridis, invert: false };

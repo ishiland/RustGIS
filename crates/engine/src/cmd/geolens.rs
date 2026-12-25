@@ -497,8 +497,8 @@ mod desktop {
     /// What the server's capabilities say a publish may send.
     pub(super) struct Capabilities {
         pub(super) max_bytes: Option<u64>,
-        /// `fgb`, else `gpkg`.
-        pub(super) ext: &'static str,
+        /// What features are uploaded as: `fgb`, else `gpkg`; None when it takes neither.
+        pub(super) ext: Option<&'static str>,
         /// The publication status a dataset is published with.
         pub(super) intent: String,
         /// The basemaps the server offers, as `(id, name)`.
@@ -512,6 +512,13 @@ mod desktop {
         /// Whether the connection's API key may only publish: such a key can't replace a map's
         /// thumbnail, as one with full access can.
         pub(super) publish_only: bool,
+    }
+
+    impl Capabilities {
+        /// What features are uploaded as: refused when the server takes no format RustGIS sends.
+        pub(super) fn vector_ext(&self) -> Result<&'static str, String> {
+            self.ext.ok_or_else(|| "the server takes neither FlatGeobuf nor GeoPackage uploads (publish.format)".into())
+        }
     }
 
     /// Reads the server's capabilities: refused when it speaks another publish contract, or the
@@ -547,13 +554,7 @@ mod desktop {
                 .and_then(Value::as_array)
                 .is_some_and(|a| a.iter().filter_map(Value::as_str).any(|e| e.trim().trim_start_matches('.').eq_ignore_ascii_case(ext)))
         };
-        let ext = if takes("fgb") {
-            "fgb"
-        } else if takes("gpkg") {
-            "gpkg"
-        } else {
-            return Err("the server takes neither FlatGeobuf nor GeoPackage uploads (publish.format)".into());
-        };
+        let ext = ["fgb", "gpkg"].into_iter().find(|ext| takes(ext));
         let order: Vec<&str> =
             v.get("status_order").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
         let draft_first = v.pointer("/flags/require_metadata_for_publish").and_then(Value::as_bool) == Some(true);
@@ -828,10 +829,10 @@ mod desktop {
                 return Ok(wrote(answer, notes, None));
             }
             let dir = Scratch::new()?;
-            let exported = export(&plan.layer, plan.project_crs, caps.ext, &dir)?;
+            let exported = export(&plan.layer, plan.project_crs, caps.vector_ext()?, &dir)?;
             drop(dir);
             notes.extend(exported.notes);
-            if caps.ext == "fgb" {
+            if caps.ext == Some("fgb") {
                 notes.extend(dates_note(&layer, date_fields(&plan.layer)));
             }
             let fields: Vec<Value> =
@@ -874,7 +875,7 @@ mod desktop {
                 "filtered": exported.filtered,
                 "definitionQuery": plan.layer.definition_query,
                 "fields": fields,
-                "format": if caps.ext == "fgb" { "FlatGeobuf" } else { "GeoPackage" },
+                "format": if caps.ext == Some("fgb") { "FlatGeobuf" } else { "GeoPackage" },
                 "crs": exported.crs,
                 "bytes": exported.bytes,
                 "maxBytes": caps.max_bytes,
@@ -1467,7 +1468,7 @@ mod desktop {
             let caps = capabilities(&plan.bound)?;
             let server = plan.api.clone();
             let dir = Scratch::new()?;
-            let exported = export(&plan.layer, plan.project_crs, caps.ext, &dir)?;
+            let exported = export(&plan.layer, plan.project_crs, caps.vector_ext()?, &dir)?;
             if exported.features == 0 {
                 return Err(format!("{layer} has no features with a shape to publish (publish.empty)"));
             }
@@ -1523,7 +1524,7 @@ mod desktop {
             };
             let apply_url = logins::inherit(&plan.bound, &format!("{server}/ingest/manifest/apply"));
             let mut notes = exported.notes;
-            if caps.ext == "fgb" {
+            if caps.ext == Some("fgb") {
                 notes.extend(dates_note(&layer, date_fields(&plan.layer)));
             }
             notes.extend(untitled.map(|left| Note::plain(format!("{layer}: {left}"))));

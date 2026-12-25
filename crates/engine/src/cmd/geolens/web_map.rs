@@ -558,6 +558,9 @@ pub(super) fn analyze_work(s: &Session, p: &Value) -> Result<Work, String> {
         let caps = capabilities(&t.bound)?;
         publishes_maps(&caps)?;
         let m = &t.m;
+        if sends_features(m, &shows) {
+            caps.vector_ext()?;
+        }
         let by_id = |l: &rustgis_map::Layer| shows.iter().find(|(id, _)| *id == l.id).map_or(Shows::Unknown, |(_, s)| s.clone());
         let plan = map::plan(m, &key, &by_id, &caps.basemaps);
         let rows = listing(m, &shows);
@@ -572,7 +575,7 @@ pub(super) fn analyze_work(s: &Session, p: &Value) -> Result<Work, String> {
         if rows.iter().any(|r| r.get("fields").is_some()) {
             notes.push(format!("{}: fields hidden in the attribute table are published too", m.name));
         }
-        if caps.ext == "fgb" {
+        if caps.ext == Some("fgb") {
             notes.extend(map_dates(m, &by_id));
         }
         if let Some(names) = named(&|r| r["shows"] == "upload" && r["visible"] == false) {
@@ -759,6 +762,12 @@ const SHARED_NARROWER: &str = "A056";
 fn uploads(l: &rustgis_map::Layer) -> bool {
     let raster = l.raster.as_ref().is_some_and(|r| r.data.is_some());
     !l.graphics && (if l.is_raster() { raster } else { l.geometry_type() != GeometryType::None })
+}
+
+/// Whether the publish uploads features, not only rasters.
+fn sends_features(m: &rustgis_map::Map, shows: &[(u32, Shows)]) -> bool {
+    let upload = |l: &rustgis_map::Layer| shows.iter().any(|(id, s)| *id == l.id && matches!(s, Shows::Upload(_)));
+    m.layers.iter().any(|l| !l.is_raster() && uploads(l) && upload(l))
 }
 
 /// One layer as uploaded.
@@ -1380,6 +1389,9 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
         {
             return Err(format!("{}: the server takes no GeoTIFF uploads, which a raster is sent as (A011)", l.name));
         }
+        if sends_features(&m, &shows) {
+            caps.vector_ext()?;
+        }
         let mut record = Record {
             id: item.id,
             key: key.clone(),
@@ -1409,7 +1421,7 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
                 rustgis_data::progress::check().map_err(|e| e.to_string())?;
                 let exported = match l.raster.as_ref().and_then(|r| r.preview_ok("sending the raster as held, which the export says")) {
                     Some(r) => export_raster(l, r, &dir)?,
-                    None => export(l, project_crs, caps.ext, &dir)?,
+                    None => export(l, project_crs, caps.vector_ext()?, &dir)?,
                 };
                 if exported.features == 0 {
                     return Ok(None);
@@ -1464,7 +1476,7 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
             }
             shows.iter().find(|(id, _)| *id == l.id).map_or(Shows::Unknown, |(_, s)| s.clone())
         };
-        if caps.ext == "fgb" {
+        if caps.ext == Some("fgb") {
             notes.extend(map_dates(&m, &by_id));
         }
         let mut plan = map::plan(&m, &key, &by_id, &caps.basemaps);
