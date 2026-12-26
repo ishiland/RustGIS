@@ -350,6 +350,10 @@ fn layer_entry(
             for left in left {
                 losses.add_for("fields", LossKind::OverLimit, left, Some(k.clone()));
             }
+            if is_cut(&l.name, MAX_TITLE) {
+                let what = format!("its dataset title is cut to {MAX_TITLE} characters, the most GeoLens takes");
+                losses.add_for("title", LossKind::OverLimit, what, Some(k.clone()));
+            }
             uploads.push(Upload { key: k.clone(), title: clip(&l.name, MAX_TITLE, "Layer"), raster, attributes });
             json!({"dataset_key": k})
         }

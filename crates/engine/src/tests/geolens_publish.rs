@@ -4492,6 +4492,38 @@ fn a_stopped_map_publish_reports_only_the_aliases_of_datasets_taken() {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_stopped_map_publish_reports_a_dataset_title_cut_but_not_a_map_display_name_cut() {
+    use rustgis_data::loss::LossCode;
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    for (n, cut) in [(500, false), (501, true)] {
+        let server = GeoLens::new();
+        let d = dir("map-dataset-title");
+        let (mut s, c) = session(&server, &d);
+        s.map_mut().name = "Survey".into();
+        s.map_mut().layers[0].name = "n".repeat(n);
+        let analyzed = s.run("share.analyzeGeoLens", &json!({"connection": c, "target": "webMap"})).unwrap();
+        assert_eq!(analyzed["manifest"]["layers"][0]["display_name"], "n".repeat(255));
+        s.run("project.save", &json!({"path": d.0.join("m.rgis")})).unwrap();
+
+        server.behaviour.lock().unwrap().refuse_title = Some("Survey");
+        let count = |s: &Session| s.losses_given().iter().find(|(c, _)| *c == LossCode::DroppedOverLimit).unwrap().1;
+        let before = count(&s);
+        let mark = s.notice_mark();
+        let error = publish_map(&mut s, &c, json!({})).unwrap_err();
+        assert!(error.contains("a synthetic map refusal"), "{error}");
+        assert_eq!(server.applied()[0]["datasets"][0]["title"], "n".repeat(500));
+        assert!(map_remote(&s).datasets[0].id.is_some());
+        assert_eq!(count(&s), before + u64::from(cut), "{n}");
+        let losses: Vec<_> = s.notices_since(mark).iter().filter(|n| n.loss().is_some()).collect();
+        assert_eq!(losses.len(), usize::from(cut), "{n}: {losses:?}");
+        if cut {
+            assert!(losses[0].text.contains("title is cut to 500") && !losses[0].text.contains("cut to 255"), "{losses:?}");
+        }
+    }
+}
+
 /// The project's name goes along as the manifest's catalog title.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
