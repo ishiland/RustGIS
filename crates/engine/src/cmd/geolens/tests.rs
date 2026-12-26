@@ -942,8 +942,7 @@ fn analyze_gives_the_shared_codes_for_what_is_left_out_drawn_otherwise_or_refuse
     assert!(map::analyze_messages(&empty, 0, true, false).iter().any(|r| r["code"] == "A036" && r["severity"] == "error"));
 }
 
-#[test]
-fn a_graduated_style_checks_for_cancel_while_scanning_empty_values() {
+fn assert_cancelled_scanning(m: &Map) {
     use rustgis_data::progress;
     use std::sync::{
         Arc,
@@ -958,6 +957,15 @@ fn a_graduated_style_checks_for_cancel_while_scanning_empty_values() {
         fn advance(&self, _: u64) {}
     }
 
+    let stop = Arc::new(Stop(AtomicUsize::new(0)));
+    let _guard = progress::install(Some(stop.clone()));
+    let result = map::plan(m, "k", &|_| Shows::Upload("k-l1".into()), &[]);
+    assert_eq!(result.err(), Some(rustgis_data::DataError::Cancelled.to_string()));
+    assert_eq!(stop.0.load(Ordering::Relaxed), 2);
+}
+
+#[test]
+fn a_graduated_style_checks_for_cancel_while_scanning_empty_values() {
     let (mut m, id) = map_with(POLYGONS, "parcels");
     let l = m.layer_mut(id).unwrap();
     l.renderer =
@@ -965,11 +973,55 @@ fn a_graduated_style_checks_for_cancel_while_scanning_empty_values() {
     for _ in 0..8192 {
         l.dataset.push_next(None, vec![]);
     }
-    let stop = Arc::new(Stop(AtomicUsize::new(0)));
-    let _guard = progress::install(Some(stop.clone()));
-    let result = map::plan(&m, "k", &|_| Shows::Upload("k-l1".into()), &[]);
-    assert_eq!(result.err(), Some(rustgis_data::DataError::Cancelled.to_string()));
-    assert_eq!(stop.0.load(Ordering::Relaxed), 2);
+    assert_cancelled_scanning(&m);
+}
+
+#[test]
+fn unique_values_check_for_cancel_while_looking_for_a_literal_null() {
+    let (mut m, id) = map_with(POLYGONS, "parcels");
+    let l = m.layer_mut(id).unwrap();
+    l.renderer = Renderer::unique(&l.dataset, &[], "land_use", Ramp::Greys, sym("fee5d9", "ffffff", 0.5, 0.0)).unwrap();
+    let field = l.dataset.field_index("land_use").unwrap();
+    let mut row = vec![rustgis_data::Value::Null; l.dataset.fields.len()];
+    row[field] = rustgis_data::Value::Text("park".into());
+    for _ in 0..8192 {
+        l.dataset.push_next(None, row.clone());
+    }
+    assert_cancelled_scanning(&m);
+
+    let l = m.layer_mut(id).unwrap();
+    let has_literal = |st: style::Styled| st.style_config.unwrap()["categories"].as_array().unwrap().iter().any(|c| c["value"] == "<Null>");
+    assert!(!has_literal(styled(l).0));
+    row[field] = rustgis_data::Value::Text("<Null>".into());
+    l.dataset.push_next(None, row);
+    let st = styled(l).0;
+    assert!(st.paint["fill-color"][3].as_array().unwrap().iter().any(|v| v == "<Null>"));
+    assert!(has_literal(st));
+}
+
+#[test]
+fn coincident_graduated_stops_keep_the_colour_rustgis_draws() {
+    for high in [json!(1), json!(0.1)] {
+        let mut parcels: Value = serde_json::from_str(POLYGONS).unwrap();
+        for (row, value) in [json!(0), high.clone(), high.clone()].into_iter().enumerate() {
+            parcels["features"][row]["properties"]["pop"] = value;
+        }
+        let (mut m, id) = map_with(&parcels.to_string(), "parcels");
+        let l = m.layer_mut(id).unwrap();
+        l.renderer =
+            Renderer::graduated(&l.dataset, &[], "pop", 3, ClassMethod::EqualInterval, Ramp::Greys, sym("fee5d9", "ffffff", 0.5, 0.0))
+                .unwrap();
+        let colour = |row| l.renderer.symbol_for(&l.dataset, row).fill.hex().to_ascii_lowercase();
+        assert_ne!(colour(0), colour(1));
+        assert_eq!(colour(1), colour(2));
+        let (st, loss) = styled(l);
+        assert!(loss.is_empty(), "{loss:?}");
+        let config = st.style_config.unwrap();
+        assert_eq!(config["classCount"], 2);
+        assert_eq!(config["breaks"], json!([high]));
+        assert_eq!(config["colors"], json!([colour(0), colour(1)]));
+        assert_eq!(st.paint["fill-color"][3], json!(["step", ["get", "pop"], colour(0), high, colour(1)]));
+    }
 }
 
 #[test]

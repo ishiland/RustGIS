@@ -533,8 +533,7 @@ pub(super) fn vector(l: &Layer, ds: &Dataset, loss: &mut Losses<'_>) -> Result<S
         }
         Renderer::Unique { field, classes, other, class_labels, off, other_off, .. } => match column(ds, field) {
             Some((i, f)) => {
-                let literal = (0..ds.features.len()).any(|r| ds.value(r, i).as_str() == Some(Cell::Null.to_string().as_str()));
-                config = Some(unique(kind, f, (classes, other, class_labels), literal, &mut out, &mut builder, loss));
+                config = Some(unique(kind, (ds, i, f), (classes, other, class_labels), &mut out, &mut builder, loss)?);
                 if !off.is_empty() || *other_off {
                     loss.add(
                         "style",
@@ -611,20 +610,32 @@ pub(super) fn shows_at_no_zoom(
     empty
 }
 
+fn contains_text(ds: &Dataset, fi: usize, text: &str) -> Result<bool, String> {
+    for row in 0..ds.features.len() {
+        if row.is_multiple_of(4096) {
+            rustgis_data::progress::check().map_err(|e| e.to_string())?;
+        }
+        if ds.value(row, fi).as_str() == Some(text) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn unique(
     kind: Geom,
-    f: &Field,
+    (ds, fi, f): (&Dataset, usize, &Field),
     (classes, other, labels): (&[(String, Symbol)], &Symbol, &std::collections::BTreeMap<String, String>),
-    literal_null: bool,
     out: &mut Styled,
     builder: &mut Map<String, Value>,
     loss: &mut Losses<'_>,
-) -> Map<String, Value> {
+) -> Result<Map<String, Value>, String> {
     class_differences(kind, classes.iter().map(|c| (c.0.as_str(), &c.1)).chain([("all other values", other)]), loss);
     // RustGIS keeps the features without a value in a class of its own.
     let null_label = Cell::Null.to_string();
     let fallback = hex(tint(kind, other));
-    let null_color = classes.iter().find(|c| c.0 == null_label).map_or_else(|| fallback.clone(), |c| hex(tint(kind, &c.1)));
+    let null_class = classes.iter().find(|c| c.0 == null_label);
+    let null_color = null_class.map_or_else(|| fallback.clone(), |c| hex(tint(kind, &c.1)));
     // A MapLibre `match` takes labels of one kind, whole numbers or text, none twice. A class value
     // that isn't one (a decimal, a boolean) is left out of the paint and the classes.
     let mut seen = std::collections::HashSet::new();
@@ -632,7 +643,7 @@ fn unique(
     let mut cats: Vec<Value> = Vec::new();
     let mut left_out = Vec::new();
     // The class for nothing is the null branch, unless a text value reads the same as its name.
-    let keep_null_class = literal_null && f.ty == FieldType::Text;
+    let keep_null_class = null_class.is_some() && f.ty == FieldType::Text && contains_text(ds, fi, &null_label)?;
     for (value, sym) in classes.iter().filter(|c| c.0 != null_label || keep_null_class) {
         let v = match (f.ty, value.trim().parse::<f64>()) {
             (FieldType::Text, _) => Some(json!(value)),
@@ -678,7 +689,7 @@ fn unique(
         config.insert("ramp".into(), json!("custom"));
         config.insert("categories".into(), Value::Array(cats));
     }
-    config
+    Ok(config)
 }
 
 /// The first value above the class that ends at `upper`: RustGIS puts an edge value in the lower
@@ -737,14 +748,16 @@ fn graduated(
     let names: Vec<String> = (1..=symbols.len()).map(|i| format!("class {i}")).collect();
     class_differences(kind, names.iter().map(String::as_str).zip(symbols.iter()), loss);
     let first = symbols.first()?;
-    // The first class's colour, then a stop and a colour for each class above it. Stops must
-    // ascend, so one that doesn't (a hostile project) goes with its colour.
+    // At the field's precision several bounds can give the same stop. No value can fall
+    // in the intervening classes, so the last transition sets the colour at that stop.
     let mut colors = vec![hex(tint(kind, first))];
     let mut stops: Vec<f64> = Vec::new();
     for i in 1..n {
         let (Some(b), Some(s)) = (breaks.get(i - 1), symbols.get(i)) else { break };
         let stop = above(*b, decimals);
-        if stop.is_finite() && stops.last().is_none_or(|last| stop > *last) {
+        if stops.last() == Some(&stop) {
+            *colors.last_mut()? = hex(tint(kind, s));
+        } else if stop.is_finite() && stops.last().is_none_or(|last| stop > *last) {
             stops.push(stop);
             colors.push(hex(tint(kind, s)));
         }
