@@ -577,11 +577,11 @@ pub fn shares(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         egui::Frame::NONE.stroke(egui::Stroke::new(1.0, t.border)).corner_radius(4).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
             ui.set_width(ui.available_width());
             let label = match it.kind.as_str() {
-                "geolens" => "GeoLens layer",
-                "geolensMap" => "GeoLens map",
-                kind => rustgis_engine::cmd::sharing::KINDS.iter().find(|k| k.0 == kind).map_or("File", |k| k.2),
+                "geolens" => tl_raw!("GeoLens layer"),
+                "geolensMap" => tl_raw!("GeoLens map"),
+                kind => rustgis_engine::cmd::sharing::KINDS.iter().find(|k| k.0 == kind).map_or_else(|| tl_raw!("File"), |k| tl_raw!(k.2)),
             };
-            ui.label(egui::RichText::new(crate::i18n::shaped(&format!("{} · {}", it.name, tl_raw!(label)))).font(semibold(12.0)));
+            ui.label(egui::RichText::new(crate::i18n::shaped(&format!("{} · {label}", it.name))).font(semibold(12.0)));
             ui.label(egui::RichText::new(&it.path).small().color(t.text_dim));
             let manage = match it.kind.as_str() {
                 "webMap" => Some(("Save Web Map", "share.saveWebMap")),

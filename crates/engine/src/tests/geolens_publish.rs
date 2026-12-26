@@ -3770,6 +3770,39 @@ fn a_maps_item_holds_no_token_of_a_layers_address_and_keeps_its_key_when_it_chan
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn a_partial_publish_from_a_copy_keeps_the_refused_datasets_project() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("copy-partial");
+    let (mut s, c) = map_session(&server, &d);
+    let copy = d.0.join("copy.rgis");
+    publish_map(&mut s, &c, json!({})).unwrap();
+    let key = pontos_key(&s, 0);
+    s.run("project.save", &json!({"path": copy})).unwrap();
+    server.behaviour.lock().unwrap().refuse_title = Some("pontos");
+    let error = publish_map(&mut s, &c, json!({"update": true})).unwrap_err();
+    assert!(error.contains("pontos: ") && error.contains("outros (updated)"), "{error}");
+    server.behaviour.lock().unwrap().refuse_title = None;
+    s.run("project.save", &json!({})).unwrap();
+    s.run("project.open", &json!({"path": copy})).unwrap();
+    analyze_map(&mut s, &c);
+    assert_eq!(pontos_key(&s, 0), key);
+    server.forget();
+    let error = publish_map(&mut s, &c, json!({})).unwrap_err();
+    assert!(error.starts_with("(publish.update)") && error.contains("m.rgis"), "{error}");
+    let analyzed = analyze_pontos(&mut s, &c, json!({})).unwrap();
+    let layer = json!({"connection": c, "layer": "pontos"});
+    let error = s.run("share.publishGeoLens", &layer).unwrap_err();
+    assert!(error.starts_with("(publish.update)") && error.contains("m.rgis"), "{error}");
+    assert_eq!(analyzed["otherProject"], d.0.join("m.rgis").display().to_string());
+    assert!(server.applied().is_empty());
+    s.run("project.save", &json!({"path": d.0.join("m.rgis")})).unwrap();
+    assert_eq!(s.run("share.publishGeoLens", &layer).unwrap()["status"], "updated");
+    assert_eq!(server.state.lock().unwrap().datasets.len(), 2);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn a_copy_updates_a_dataset_the_server_has_only_when_told() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let server = GeoLens::new();
@@ -4309,8 +4342,13 @@ fn a_project_name_that_is_sent_cut_is_said() {
             for command in ["share.analyzeGeoLens", "share.publishGeoLens"] {
                 let mark = s.notice_mark();
                 s.run(command, &target).unwrap();
-                let said = s.notices_since(mark).iter().filter(|n| n.text.contains("project's name is sent to GeoLens cut to 200")).count();
-                assert_eq!(said, usize::from(cut), "{command} {target} {n}");
+                let said: Vec<_> = s
+                    .notices_since(mark)
+                    .iter()
+                    .filter(|n| n.text.contains("project's name is sent to GeoLens cut to 200"))
+                    .map(|n| n.loss())
+                    .collect();
+                assert_eq!(said, vec![Some(rustgis_data::loss::LossCode::DroppedOverLimit); usize::from(cut)], "{command} {target} {n}");
                 s.run("project.save", &json!({})).unwrap();
             }
             let applied = server.applied();

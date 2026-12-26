@@ -508,7 +508,7 @@ fn round2(v: f64) -> f64 {
 
 /// A feature layer's paint, classes, labels and zoom limits. `ds` is the layer's data as RustGIS
 /// holds it (a streamed layer's view).
-pub(super) fn vector(l: &Layer, ds: &Dataset, loss: &mut Losses<'_>) -> Styled {
+pub(super) fn vector(l: &Layer, ds: &Dataset, loss: &mut Losses<'_>) -> Result<Styled, String> {
     let kind = Geom::of(l.geometry_type());
     let mut out = Styled::default();
     let mut builder = Map::new();
@@ -551,7 +551,7 @@ pub(super) fn vector(l: &Layer, ds: &Dataset, loss: &mut Losses<'_>) -> Styled {
                     FieldType::Integer => Some(0),
                     // Values not held may have more decimals than those of the view.
                     _ if l.is_streamed() => None,
-                    _ => decimals(ds, i),
+                    _ => decimals(ds, i)?,
                 };
                 config = graduated(kind, f, decimals, (breaks, symbols), &mut out, &mut builder, loss);
                 if !off.is_empty() {
@@ -592,7 +592,7 @@ pub(super) fn vector(l: &Layer, ds: &Dataset, loss: &mut Losses<'_>) -> Styled {
     out.style_config = config.filter(|c| !c.is_empty()).map(Value::Object);
     out.label_config = labels(l, ds, kind, loss);
     (out.min_zoom, out.max_zoom) = zoom_limits(l.min_scale, l.max_scale, "zoom", loss);
-    out
+    Ok(out)
 }
 
 /// Whether zoom limits leave no zoom to show at (the scale range's ends the wrong way round),
@@ -696,19 +696,29 @@ fn above(upper: f64, decimals: Option<i32>) -> f64 {
 
 /// The most decimals any of the field's values is written with, up to 9 (`None` past that):
 /// whole numbers in a real field have none.
-fn decimals(ds: &Dataset, fi: usize) -> Option<i32> {
+fn decimals(ds: &Dataset, fi: usize) -> Result<Option<i32>, String> {
+    use std::fmt::Write;
     let mut most = 0;
-    for v in (0..ds.features.len()).filter_map(|r| ds.value(r, fi).as_f64()).filter(|v| v.is_finite()) {
-        let text = v.to_string();
-        if text.contains(['e', 'E']) {
-            return None;
+    let mut scale = 1.0;
+    let mut text = String::new();
+    for row in 0..ds.features.len() {
+        if row.is_multiple_of(4096) {
+            rustgis_data::progress::check().map_err(|e| e.to_string())?;
         }
+        let Some(v) = ds.value(row, fi).as_f64() else { continue };
+        // A value that round-trips at the precision already seen can't need more digits.
+        if (v * scale).round() / scale == v {
+            continue;
+        }
+        text.clear();
+        write!(text, "{v}").map_err(|e| e.to_string())?;
         most = most.max(text.split_once('.').map_or(0, |(_, f)| f.len()));
         if most > 9 {
-            return None;
+            return Ok(None);
         }
+        scale = 10f64.powi(most as i32);
     }
-    i32::try_from(most).ok()
+    Ok(Some(most as i32))
 }
 
 fn graduated(

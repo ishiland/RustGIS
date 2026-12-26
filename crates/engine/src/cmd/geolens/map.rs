@@ -190,7 +190,7 @@ fn host_of(url: &str) -> String {
 
 /// The plan for publishing map `m` as the map `map_key`: `shows` says what each feature layer's
 /// map layer shows, and `basemaps` are the server's, as `(id, name)`.
-pub(super) fn plan(m: &Map, map_key: &str, shows: &dyn Fn(&Layer) -> Shows, basemaps: &[(String, String)]) -> MapPlan {
+pub(super) fn plan(m: &Map, map_key: &str, shows: &dyn Fn(&Layer) -> Shows, basemaps: &[(String, String)]) -> Result<MapPlan, String> {
     let mut loss: Vec<Loss> = Vec::new();
     let mut layers: Vec<Value> = Vec::new();
     let mut uploads: Vec<Upload> = Vec::new();
@@ -221,7 +221,7 @@ pub(super) fn plan(m: &Map, map_key: &str, shows: &dyn Fn(&Layer) -> Shows, base
             }
             Drawn::Layer(i) => {
                 let Some(l) = m.layers.get(i) else { continue };
-                if let Some(entry) = layer_entry(m, l, shows(l), popups(l), &mut uploads, &mut loss) {
+                if let Some(entry) = layer_entry(m, l, shows(l), popups(l), &mut uploads, &mut loss)? {
                     layers.push(entry);
                     shown.push(l.id);
                 }
@@ -298,7 +298,7 @@ pub(super) fn plan(m: &Map, map_key: &str, shows: &dyn Fn(&Layer) -> Shows, base
             loss.iter().map(|l| json!({"path": one_line(&l.path), "kind": l.kind.name(), "detail": one_line(&l.detail)})).collect();
         entry["loss_report"] = json!({"items": items, "summary": summary});
     }
-    MapPlan { entry, uploads, shown, loss }
+    Ok(MapPlan { entry, uploads, shown, loss })
 }
 
 /// The key of layer `id`'s map layer: `layer-<id>`, with the suffix its dataset key has when
@@ -318,23 +318,30 @@ pub(super) fn layer_key(id: u32, shows: &Shows) -> String {
 }
 
 /// A feature layer's map layer, recording its upload; none for a layer left out, with its loss.
-fn layer_entry(m: &Map, l: &Layer, shows: Shows, popups: bool, uploads: &mut Vec<Upload>, loss: &mut Vec<Loss>) -> Option<Value> {
+fn layer_entry(
+    m: &Map,
+    l: &Layer,
+    shows: Shows,
+    popups: bool,
+    uploads: &mut Vec<Upload>,
+    loss: &mut Vec<Loss>,
+) -> Result<Option<Value>, String> {
     if shows == Shows::Hidden {
-        return None;
+        return Ok(None);
     }
     let mut losses = Losses { layer: &l.name, items: loss };
     if l.graphics {
         losses.add("", LossKind::UnsupportedLayer, "a graphics layer: GeoLens maps show datasets");
-        return None;
+        return Ok(None);
     }
     let raster = l.is_raster();
     if raster && l.raster.as_ref().is_none_or(|r| r.data.is_none()) {
         losses.add("", LossKind::LocalRaster, "its raster's data couldn't be read, so it isn't published");
-        return None;
+        return Ok(None);
     }
     if !raster && l.geometry_type() == rustgis_data::GeometryType::None {
         losses.add("", LossKind::UnsupportedLayer, "a table without geometry has nothing to draw on the map");
-        return None;
+        return Ok(None);
     }
     let key = layer_key(l.id, &shows);
     let dataset = match shows {
@@ -361,21 +368,21 @@ fn layer_entry(m: &Map, l: &Layer, shows: Shows, popups: bool, uploads: &mut Vec
             }
             json!({"dataset_id": id})
         }
-        Shows::Hidden => return None,
+        Shows::Hidden => return Ok(None),
         Shows::Unknown => {
             losses.add(
                 "",
                 LossKind::UnsupportedLayer,
                 "read from this GeoLens server, but which dataset it shows isn't known, so it is left out",
             );
-            return None;
+            return Ok(None);
         }
         Shows::Empty => {
             losses.add("", LossKind::NoFeatures, "no features with a shape to publish");
-            return None;
+            return Ok(None);
         }
     };
-    let mut st = if raster { style::raster(l, &mut losses) } else { style::vector(l, &l.dataset, &mut losses) };
+    let mut st = if raster { style::raster(l, &mut losses) } else { style::vector(l, &l.dataset, &mut losses)? };
     // A layer's groups apply on top of it: their visibility, opacity and scale limits.
     let groups = m.groups_of(l.id);
     let visible = l.visible && groups.iter().all(|g| g.visible);
@@ -433,7 +440,7 @@ fn layer_entry(m: &Map, l: &Layer, shows: Shows, popups: bool, uploads: &mut Vec
     if let (Some(e), Some(d)) = (entry.as_object_mut(), dataset.as_object()) {
         e.extend(d.clone());
     }
-    Some(entry)
+    Ok(Some(entry))
 }
 
 /// The Analyze messages of a map publish GeoLens's clients share (`{code, severity, layer?,

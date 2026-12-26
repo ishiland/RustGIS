@@ -340,6 +340,7 @@ fn assigned(m: &rustgis_map::Map, shows: &[(u32, Shows)], recorded: &[MapDataset
                 reads: layer_reads(l),
                 layer: l.name.clone(),
                 sent: false,
+                project: String::new(),
                 shown: false,
             });
         }
@@ -562,7 +563,7 @@ pub(super) fn analyze_work(s: &Session, p: &Value) -> Result<Work, String> {
             caps.vector_ext()?;
         }
         let by_id = |l: &rustgis_map::Layer| shows.iter().find(|(id, _)| *id == l.id).map_or(Shows::Unknown, |(_, s)| s.clone());
-        let plan = map::plan(m, &key, &by_id, &caps.basemaps);
+        let plan = map::plan(m, &key, &by_id, &caps.basemaps)?;
         let rows = listing(m, &shows);
         let listed = digest(&rows);
         let rows = listed_with_counts(m, rows, &shows, &on_server);
@@ -1171,6 +1172,7 @@ impl Record {
         for taken in &self.datasets {
             if let Some(d) = item.remote.as_mut().and_then(|r| r.datasets.iter_mut().find(|d| d.key == taken.key)) {
                 d.sent = true;
+                d.project.clear();
                 d.id = taken.id_after(d.id.take());
                 d.layer.clone_from(&taken.layer);
             }
@@ -1344,6 +1346,11 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
     if let Some(why) = too_many(&t.m, &shows) {
         return Err(format!("{why} (A013)"));
     }
+    let confirm_dataset = |layer: &str, previous: &str| {
+        format!(
+            "(publish.update) {layer} was last published to its dataset from {previous}, and this project is {project}: publish with \"update\": true to update that dataset from here, or {AS_NEW}"
+        )
+    };
     // The items of layers published on their own: the map's publish updates their datasets.
     let mut own: Vec<(u32, String)> = Vec::new();
     let mut own_sent: Vec<String> = Vec::new();
@@ -1353,15 +1360,24 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
             continue;
         }
         if elsewhere(r) && !update {
-            return Err(format!(
-                "(publish.update) {} was last published to its dataset from {}, and this project is {project}: publish with \"update\": true to update that dataset from here, or {AS_NEW}",
-                i.source, r.project
-            ));
+            return Err(confirm_dataset(&i.source, &r.project));
         }
         if !r.project.is_empty() {
             own_sent.push(r.dataset_key.clone());
         }
         own.push((i.id, r.dataset_key.clone()));
+    }
+    // A layer published on its own has a newer record than the map's.
+    if !update
+        && let Some(d) = remote.datasets.iter().find(|d| {
+            d.sent
+                && !d.project.is_empty()
+                && d.project != project
+                && !own_sent.contains(&d.key)
+                && shows.iter().any(|(_, s)| matches!(s, Shows::Upload(k) if *k == d.key))
+        })
+    {
+        return Err(confirm_dataset(&d.layer, &d.project));
     }
     let project_crs = s.project.coordinate_system;
     let view_size = s.view_size;
@@ -1478,7 +1494,7 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
         if caps.ext == Some("fgb") {
             notes.extend(map_dates(&m, &by_id));
         }
-        let mut plan = map::plan(&m, &key, &by_id, &caps.basemaps);
+        let mut plan = map::plan(&m, &key, &by_id, &caps.basemaps).inspect_err(|_| cancel_all(&sent))?;
         plan.entry["styling"] = json!(styling);
         if let Some(text) = &description {
             plan.entry["description"] = json!(text);
@@ -1849,7 +1865,16 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
                     Shows::Dataset(dataset) => (String::new(), Some(dataset)),
                     _ => return None,
                 };
-                Some(MapDataset { key, id: dataset, layer_id: *id, reads: layer_reads(l), layer: l.name.clone(), sent: true, shown: true })
+                Some(MapDataset {
+                    key,
+                    id: dataset,
+                    layer_id: *id,
+                    reads: layer_reads(l),
+                    layer: l.name.clone(),
+                    sent: true,
+                    project: String::new(),
+                    shown: true,
+                })
             })
             .collect();
         let then: Then = Box::new(move |s: &mut Session, out: &mut Value| {

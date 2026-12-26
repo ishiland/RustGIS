@@ -155,6 +155,9 @@ pub struct MapDataset {
     /// Whether the server may hold it: a publish got as far as sending its manifest.
     #[serde(default)]
     pub sent: bool,
+    /// The project that sent this dataset, when different from the map's last publish.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub project: String,
     /// Whether the last map published shows it.
     #[serde(default)]
     pub shown: bool,

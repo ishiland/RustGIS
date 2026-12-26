@@ -46,7 +46,7 @@ fn map_with(geojson: &str, name: &str) -> (Map, u32) {
 /// `l`'s style and loss items.
 fn styled(l: &Layer) -> (style::Styled, Vec<Loss>) {
     let mut items = Vec::new();
-    let st = style::vector(l, &l.dataset, &mut Losses { layer: &l.name, items: &mut items });
+    let st = style::vector(l, &l.dataset, &mut Losses { layer: &l.name, items: &mut items }).unwrap();
     (st, items)
 }
 
@@ -377,7 +377,7 @@ fn loss_items_are_sent_as_one_line_whatever_the_layer_is_called() {
     l.name = "north\nparcels\u{2028}2024\t".into();
     l.blend = rustgis_map::effects::Blend::Multiply;
     let shows = |l: &Layer| Shows::Upload(format!("k-l{}", l.id));
-    let plan = map::plan(&m, "k", &shows, &[]);
+    let plan = map::plan(&m, "k", &shows, &[]).unwrap();
     let items = plan.entry["loss_report"]["items"].as_array().unwrap();
     assert!(items.iter().any(|i| i["path"] == "layers[north parcels 2024 ].style"), "{items:?}");
     for text in items.iter().flat_map(|i| [&i["path"], &i["detail"]]).filter_map(Value::as_str) {
@@ -388,7 +388,7 @@ fn loss_items_are_sent_as_one_line_whatever_the_layer_is_called() {
 #[test]
 fn a_view_and_its_bookmarks_keep_the_way_they_face_and_their_tilt() {
     let (mut m, _) = map_with(POLYGONS, "parcels");
-    let planned = |m: &Map| map::plan(m, "k", &|l: &Layer| Shows::Upload(format!("k-l{}", l.id)), &[]);
+    let planned = |m: &Map| map::plan(m, "k", &|l: &Layer| Shows::Upload(format!("k-l{}", l.id)), &[]).unwrap();
     let tilts = |p: &map::MapPlan| p.loss.iter().any(|l| l.path == "settings" && l.detail.contains("tilted past 60"));
     let flat = rustgis_map::Camera::new(rustgis_geom::Coord::new(0.0, 0.0), 10.0);
     m.camera = flat;
@@ -427,7 +427,7 @@ fn a_view_past_the_zooms_geolens_shows_is_sent_at_the_nearest_and_listed() {
     let center = rustgis_geom::lonlat_to_merc(rustgis_geom::Coord::new(-71.09, 42.36));
     let mut sent = |res: f64| {
         m.camera = rustgis_map::Camera::new(center, res);
-        let p = map::plan(&m, "k", &|l: &Layer| Shows::Upload(format!("k-l{}", l.id)), &[]);
+        let p = map::plan(&m, "k", &|l: &Layer| Shows::Upload(format!("k-l{}", l.id)), &[]).unwrap();
         let said = p.loss.iter().filter(|l| l.path == "settings").map(|l| l.detail.clone()).collect::<String>();
         let view = &p.entry["view"];
         let at = [&view["center"][0], &view["center"][1]].map(|v| (v.as_f64().unwrap() * 100.0).round() / 100.0);
@@ -453,7 +453,7 @@ fn a_layer_that_cant_be_selected_keeps_its_pop_ups_where_the_mode_shows_them() {
         m.layer_mut(id).unwrap().selectable = selectable;
         for mode in PopupMode::ALL {
             m.popup_mode = mode;
-            let p = map::plan(&m, "k", &|l: &Layer| Shows::Upload(format!("k-l{}", l.id)), &[]);
+            let p = map::plan(&m, "k", &|l: &Layer| Shows::Upload(format!("k-l{}", l.id)), &[]).unwrap();
             let shown = mode != PopupMode::None && (selectable || mode != PopupMode::Selectable);
             assert_eq!(p.entry["layers"][0]["popup_config"]["enabled"], json!(shown), "{mode:?} {selectable}");
             let said = p.loss.iter().any(|l| l.path == "settings" && l.detail.contains("pop-ups of only the layer selected"));
@@ -466,7 +466,7 @@ fn a_layer_that_cant_be_selected_keeps_its_pop_ups_where_the_mode_shows_them() {
 fn bookmarks_and_field_aliases_left_out_are_counted_by_their_reason() {
     let (mut m, id) = map_with(POLYGONS, "parcels");
     let planned = |m: &Map| {
-        let p = map::plan(m, "k", &|l: &Layer| Shows::Upload(format!("k-l{}", l.id)), &[]);
+        let p = map::plan(m, "k", &|l: &Layer| Shows::Upload(format!("k-l{}", l.id)), &[]).unwrap();
         let said = |path: &str| p.loss.iter().filter(|l| l.path.ends_with(path)).map(|l| l.detail.clone()).collect::<Vec<_>>();
         (p.entry["bookmarks"].as_array().map_or(0, Vec::len), p.uploads[0].attributes.len(), said("bookmarks"), said("fields"))
     };
@@ -509,7 +509,7 @@ fn a_name_or_alias_a_map_publish_cuts_is_listed() {
         (g.id, g.name, g.children) = (7, long(255), vec![id]);
         m.groups.push(g);
         m.bookmarks = vec![rustgis_map::Bookmark::new(long(120), rustgis_map::Camera::new(rustgis_geom::Coord::new(0.0, 0.0), 10.0))];
-        let p = map::plan(&m, "k", &|l: &Layer| Shows::Upload(format!("k-l{}", l.id)), &[]);
+        let p = map::plan(&m, "k", &|l: &Layer| Shows::Upload(format!("k-l{}", l.id)), &[]).unwrap();
         let layer = &p.entry["layers"][0];
         let sent = [
             &p.entry["name"],
@@ -556,7 +556,7 @@ fn a_map_plan_lists_its_layers_top_first_with_their_groups_basemap_and_losses() 
     let m = atlas();
     let basemaps = vec![("openstreetmap".to_string(), "OpenStreetMap".to_string())];
     let shows = |l: &Layer| Shows::Upload(format!("rustgis-map-l{}", l.id));
-    let plan = map::plan(&m, "rustgis-map", &shows, &basemaps);
+    let plan = map::plan(&m, "rustgis-map", &shows, &basemaps).unwrap();
     let layers = plan.entry["layers"].as_array().unwrap();
     let names: Vec<&str> = layers.iter().map(|l| l["display_name"].as_str().unwrap()).collect();
     let top_first: Vec<String> = m.layers.iter().filter(|l| !l.graphics).map(|l| l.name.clone()).collect();
@@ -581,14 +581,14 @@ fn a_map_plan_lists_its_layers_top_first_with_their_groups_basemap_and_losses() 
     assert_eq!(plan.entry["loss_report"]["summary"], json!({"external_layer": 1, "unsupported_layer": 1}));
 
     // Without a basemap the server offers, the map is on the server's default, and that is said.
-    let plan = map::plan(&m, "rustgis-map", &shows, &[]);
+    let plan = map::plan(&m, "rustgis-map", &shows, &[]).unwrap();
     assert!(plan.entry.get("basemap_style").is_none());
     assert!(plan.loss.iter().any(|l| l.kind == LossKind::Basemap && l.path == "basemap"), "{:?}", plan.loss);
 
     // A layer read from the server is shown by its dataset there, with nothing uploaded.
     let id = "3f6c2a1e-0000-4000-8000-000000000001";
     let on_server = |l: &Layer| if l.name == "streets" { Shows::Dataset(id.into()) } else { Shows::Upload(format!("k-{}", l.id)) };
-    let plan = map::plan(&m, "rustgis-map", &on_server, &basemaps);
+    let plan = map::plan(&m, "rustgis-map", &on_server, &basemaps).unwrap();
     let streets = plan.entry["layers"].as_array().unwrap().iter().find(|l| l["display_name"] == "streets").unwrap();
     assert_eq!((streets["dataset_id"].as_str(), streets.get("dataset_key")), (Some(id), None));
     assert_eq!(plan.uploads.len(), 1);
@@ -618,7 +618,7 @@ fn the_manifest_lists_first_the_layer_drawn_on_top_with_a_raster_at_the_bottom()
     let streets = m.add_dataset(rustgis_data::io::read_geojson(LINES, "streets").unwrap().0);
     let towns = m.add_dataset(rustgis_data::io::read_geojson(POINTS, "towns").unwrap().0);
     let shows = |l: &Layer| Shows::Upload(format!("k-l{}", l.id));
-    let plan = map::plan(m, "k", &shows, &[]);
+    let plan = map::plan(m, "k", &shows, &[]).unwrap();
     let sent: Vec<(&str, &str)> = plan.entry["layers"]
         .as_array()
         .unwrap()
@@ -642,7 +642,7 @@ fn every_loss_kind_is_a_shared_one() {
 fn the_manifest_is_valid_against_the_geolens_schema() {
     let m = atlas();
     let shows = |l: &Layer| Shows::Upload(format!("rustgis-map-l{}", l.id));
-    let plan = map::plan(&m, "rustgis-map", &shows, &[("openstreetmap".into(), "OpenStreetMap".into())]);
+    let plan = map::plan(&m, "rustgis-map", &shows, &[("openstreetmap".into(), "OpenStreetMap".into())]).unwrap();
     let datasets: Vec<Value> = plan
         .uploads
         .iter()
@@ -857,7 +857,7 @@ fn a_raster_layer_is_uploaded_with_its_colormap_and_stretch() {
     l.raster.as_mut().unwrap().style.renderer = RasterRenderer::Stretch { band: 0, ramp: Ramp::Viridis, invert: false };
     l.raster.as_mut().unwrap().style.stretch = Stretch::PercentClip { low: 2.0, high: 2.0 };
     let shows = |l: &Layer| Shows::Upload(format!("k-l{}", l.id));
-    let plan = map::plan(&m, "k", &shows, &[]);
+    let plan = map::plan(&m, "k", &shows, &[]).unwrap();
     let dem = &plan.entry["layers"][0];
     assert_eq!((dem["display_name"].as_str(), dem["dataset_key"].as_str()), (Some("dem"), Some(format!("k-l{id}").as_str())));
     assert_eq!(dem["style_config"], json!({"builder": {"colormap": "viridis", "stretch": "percentile", "pmin": 2, "pmax": 98}}));
@@ -907,7 +907,7 @@ fn analyze_gives_the_shared_codes_for_what_is_left_out_drawn_otherwise_or_refuse
             Shows::Upload(format!("k-l{}", l.id))
         }
     };
-    let plan = map::plan(&m, "k", &shows, &[]);
+    let plan = map::plan(&m, "k", &shows, &[]).unwrap();
     let rows = map::analyze_messages(&plan, 2, true, false);
     let codes: Vec<(&str, &str, Option<&str>)> =
         rows.iter().map(|r| (r["code"].as_str().unwrap(), r["severity"].as_str().unwrap(), r["layer"].as_str())).collect();
@@ -926,7 +926,7 @@ fn analyze_gives_the_shared_codes_for_what_is_left_out_drawn_otherwise_or_refuse
 
     // A raster: refused where the server takes no GeoTIFF, and on a republish its data can't change.
     let (m, _) = with_raster();
-    let plan = map::plan(&m, "k", &|l: &Layer| Shows::Upload(format!("k-l{}", l.id)), &[]);
+    let plan = map::plan(&m, "k", &|l: &Layer| Shows::Upload(format!("k-l{}", l.id)), &[]).unwrap();
     let codes = |rows: Vec<Value>| {
         rows.iter()
             .filter(|r| r.get("layer") == Some(&json!("dem")) && r["code"] != "A060")
@@ -938,8 +938,38 @@ fn analyze_gives_the_shared_codes_for_what_is_left_out_drawn_otherwise_or_refuse
     assert!(codes(map::analyze_messages(&plan, 0, true, false)).is_empty());
 
     // Nothing left to show is an error.
-    let empty = map::plan(&m, "k", &|_: &Layer| Shows::Empty, &[]);
+    let empty = map::plan(&m, "k", &|_: &Layer| Shows::Empty, &[]).unwrap();
     assert!(map::analyze_messages(&empty, 0, true, false).iter().any(|r| r["code"] == "A036" && r["severity"] == "error"));
+}
+
+#[test]
+fn a_graduated_style_checks_for_cancel_while_scanning_empty_values() {
+    use rustgis_data::progress;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    struct Stop(AtomicUsize);
+    impl progress::Probe for Stop {
+        fn cancelled(&self) -> bool {
+            self.0.fetch_add(1, Ordering::Relaxed) >= 1
+        }
+        fn begin(&self, _: u64) {}
+        fn advance(&self, _: u64) {}
+    }
+
+    let (mut m, id) = map_with(POLYGONS, "parcels");
+    let l = m.layer_mut(id).unwrap();
+    l.renderer =
+        Renderer::graduated(&l.dataset, &[], "pop", 2, ClassMethod::NaturalBreaks, Ramp::Greys, sym("fee5d9", "ffffff", 0.5, 0.0)).unwrap();
+    for _ in 0..8192 {
+        l.dataset.push_next(None, vec![]);
+    }
+    let stop = Arc::new(Stop(AtomicUsize::new(0)));
+    let _guard = progress::install(Some(stop.clone()));
+    let result = map::plan(&m, "k", &|_| Shows::Upload("k-l1".into()), &[]);
+    assert_eq!(result.err(), Some(rustgis_data::DataError::Cancelled.to_string()));
+    assert_eq!(stop.0.load(Ordering::Relaxed), 2);
 }
 
 #[test]
@@ -968,6 +998,12 @@ fn graduated_bounds_are_written_at_the_precision_of_the_fields_values() {
     // Values with one decimal: the next tenth, also above a bound between two of them.
     l.renderer = graduated("pop", vec![1.5, 2.55, rustgis_map::symbology::OPEN_ABOVE]);
     assert_eq!(breaks(l), json!([1.6, 2.6]));
+    for (value, bound) in [(-0.000_000_001, 1.500_000_001), (0.000_000_000_1, 1.5_f64.next_up())] {
+        let mut row = vec![rustgis_data::Value::Null; l.dataset.fields.len()];
+        row[l.dataset.field_index("pop").unwrap()] = rustgis_data::Value::Float(value);
+        l.dataset.push_next(None, row);
+        assert_eq!(breaks(l)[0], json!(bound));
+    }
 
     // A layer read in place holds only its view's values; others may have more decimals.
     let dir = super::desktop::Scratch::new().unwrap();
@@ -1049,7 +1085,7 @@ fn a_scale_range_that_ends_before_it_starts_shows_nothing_and_says_so() {
     let mut g = rustgis_map::LayerGroup::new("Far");
     (g.id, g.max_scale, g.children) = (3, Some(scale_at(10.0)), vec![id]);
     m.groups.push(g);
-    let plan = map::plan(&m, "k", &|l: &Layer| Shows::Upload(format!("k-l{}", l.id)), &[]);
+    let plan = map::plan(&m, "k", &|l: &Layer| Shows::Upload(format!("k-l{}", l.id)), &[]).unwrap();
     assert!(plan.loss.iter().any(|l| l.detail.starts_with("it shows at no scale")), "{:?}", plan.loss);
 }
 
@@ -1057,7 +1093,7 @@ fn a_scale_range_that_ends_before_it_starts_shows_nothing_and_says_so() {
 fn a_transparency_that_isnt_a_number_draws_the_layer_opaque() {
     let (mut m, id) = map_with(POINTS, "sites");
     m.layer_mut(id).unwrap().transparency = f32::NAN;
-    let plan = map::plan(&m, "k", &|l: &Layer| Shows::Upload(format!("k-l{}", l.id)), &[]);
+    let plan = map::plan(&m, "k", &|l: &Layer| Shows::Upload(format!("k-l{}", l.id)), &[]).unwrap();
     assert_eq!(plan.entry["layers"][0]["opacity"], json!(1.0));
 }
 

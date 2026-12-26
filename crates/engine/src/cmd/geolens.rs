@@ -352,7 +352,7 @@ mod desktop {
     struct FromMap {
         key: String,
         dataset_id: Option<String>,
-        /// The project file the map was last published from (empty when the dataset wasn't sent).
+        /// The project file the dataset was last published from (empty until sent).
         project: String,
         map: String,
     }
@@ -373,7 +373,13 @@ mod desktop {
             let Some(r) = i.remote.as_ref().filter(|r| r.map == map.name && same_server(&r.server, api)) else { continue };
             let its = r.datasets.iter().find(|d| d.layer_id == id && d.reads == reads && valid_key(&d.key) && !held(&d.key));
             if let Some(d) = its.filter(|d| found.iter().all(|(_, f)| f.key != d.key)) {
-                let project = if d.sent { r.project.clone() } else { String::new() };
+                let project = if !d.sent {
+                    String::new()
+                } else if d.project.is_empty() {
+                    r.project.clone()
+                } else {
+                    d.project.clone()
+                };
                 found.push((i.id, FromMap { key: d.key.clone(), dataset_id: d.id.clone(), project, map: i.name.clone() }));
             }
         }
@@ -785,7 +791,12 @@ mod desktop {
     pub(super) fn catalog_title(name: &str) -> (String, Option<Note>) {
         const MOST: usize = 200;
         let cut = name.chars().count() > MOST;
-        let note = cut.then(|| Note::plain(format!("the project's name is sent to GeoLens cut to {MOST} characters")));
+        let note = cut.then(|| {
+            Note::loss(
+                rustgis_data::loss::LossCode::DroppedOverLimit,
+                format!("the project's name is sent to GeoLens cut to {MOST} characters"),
+            )
+        });
         (name.chars().take(MOST).collect(), note)
     }
 
@@ -1057,6 +1068,12 @@ mod desktop {
         s.mark_unsaved();
         let item = s.project.shared.get_mut(at)?;
         if let Some(r) = item.remote.as_mut() {
+            // A partial publish from a copy can leave some datasets with their previous publisher.
+            if r.project != project {
+                for d in r.datasets.iter_mut().filter(|d| d.sent && !d.key.is_empty() && d.project.is_empty()) {
+                    d.project.clone_from(&r.project);
+                }
+            }
             (r.project, r.connection) = (project.to_string(), connection.to_string());
         }
         Some(item)

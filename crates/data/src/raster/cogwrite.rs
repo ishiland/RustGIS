@@ -643,7 +643,7 @@ fn sample_of(r: &Raster, bands: &[usize]) -> Option<Sample> {
 /// `bands` of `r` as a colour image: red, green and blue first, the last one alpha with
 /// `has_alpha`.
 fn colour_plan(r: &Raster, bands: Vec<usize>, has_alpha: bool) -> Plan {
-    let color_bands = bands.get(..bands.len() - usize::from(has_alpha)).unwrap_or_default();
+    let color_bands = bands.get(..bands.len().saturating_sub(usize::from(has_alpha))).unwrap_or_default();
     let mut plan = Plan {
         sample: Sample::Float32,
         rgb: true,
@@ -2618,6 +2618,12 @@ mod tests {
             self.check(Refuse::Seek(self.seeks))?;
             self.bytes.seek(position)
         }
+    }
+
+    #[test]
+    fn an_empty_colour_selection_with_alpha_has_no_bands() {
+        let r = utm(1, 1, vec![vec![0.0]], ColorHint::Gray, "UInt8", None);
+        assert!(colour_plan(&r, Vec::new(), true).bands.is_empty());
     }
 
     /// Bands picked for a colour image go in the order given, the fourth as alpha, and one may be
