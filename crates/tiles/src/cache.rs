@@ -4958,6 +4958,8 @@ mod native {
         detail: bool,
         omit: &'static [u16],
     ) -> Result<Fetched, Failure> {
+        // A login test needs only the refusal status, even if a redirect drops the login.
+        let detail = detail && !super::is_login_test(url);
         fetch_answer_with_public(agent, shared_public_agent(), url, initial, detail, omit, None)
     }
 
@@ -7835,6 +7837,26 @@ Connection: close
             let failure = native::get_detailed_omitting(&native::agent(), &format!("{base}/start"), &[]).unwrap_err();
             assert_eq!((failure.status(), failure.elsewhere), (Some(401), elsewhere), "{to}");
         }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_document_test_with_a_login_keeps_only_the_status_after_a_redirect() {
+        use crate::logins::{self, Method};
+        let _turn = crate::cache::turn();
+        let refused = refusal("403 Forbidden", "X-Request-Id: example\r\n", b"no access");
+        let other = serve_bytes(vec![refused.clone(), refused]);
+        let redirect = format!("HTTP/1.1 302 Found\r\nLocation: {other}/list\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+        let base = serve(vec![redirect.clone(), redirect]);
+        let url = format!("{base}/collections");
+        let binding = logins::activate(&base, "document-test", Method::Header("X-Key".into()), "RGSYNTH_login", true).unwrap();
+        for (asked, detailed) in [(logins::bind(&binding, &url).unwrap(), false), (url, true)] {
+            let marked = format!("{DOCUMENT_TEST}1024:{asked}");
+            let failure = native::get_detailed(&native::agent(), &marked).unwrap_err();
+            assert_eq!((failure.status(), failure.elsewhere), (Some(403), true));
+            assert_eq!(failure.answer.is_some(), detailed);
+        }
+        assert!(logins::deactivate(&binding));
     }
 
     /// An API key in the query goes to the login's origin on every hop there, replacing a stale

@@ -1446,7 +1446,7 @@ fn test_passed(app: &mut RustGisApp, context: TestContext, said: String, at: &st
     app.dialogs.info = Some(said);
 }
 
-/// How often the open form's connection was logged in or out: Save must not log it in with a login
+/// How often the open form's connection changed login or identity: Save must not log it in with a login
 /// tested before that, or by a Test still under way.
 fn login_changes(app: &RustGisApp) -> u64 {
     app.ui.connection.id.as_deref().map_or(0, |id| web::login_changes(&app.session, id))
@@ -1654,13 +1654,15 @@ fn clear_tested(st: &mut State) {
     st.remember = remember;
 }
 
-/// Whether Save takes the login the last Test passed with: the form is as it was tested, the
-/// connection wasn't logged in or out since, nothing is typed over it, and it isn't to be
-/// remembered, which takes a typed login.
+/// Save can reuse a tested login only while the form and login are unchanged. Remembering a
+/// login or replacing a pending token generation requires a fresh entry.
 fn login_passed(app: &RustGisApp) -> bool {
     let st = &app.ui.connection;
     let same = |p: &Passed| p.opened == app.session.opened && p.login_changes == login_changes(app) && p.form == definition(st);
-    !st.remember && !typed_secrets(st) && st.passed.as_ref().is_some_and(same)
+    !st.remember
+        && !typed_secrets(st)
+        && st.passed.as_ref().is_some_and(same)
+        && st.id.as_deref().is_some_and(|id| !rustgis_engine::service_tokens::pending(&app.session, id))
 }
 
 /// Whether Save would lose a login a Test cleared from this form. A token the Test made for the
@@ -3722,6 +3724,57 @@ mod tests {
             let login = if kept { "RGSYNTH_newer_login" } else { RIGHT };
             assert!(web::known_secret(&mut app.session, &c).unwrap().expose() == login, "{finished} {script} {command} {member}");
         }
+    }
+
+    #[test]
+    fn save_refuses_a_retired_login_before_editing_the_connection() {
+        let _turn = crate::fetching::turn();
+        landing_service(Ok(r#"{"collections":[]}"#), "/api/collections");
+        for (field, value) in [("address", "https://other-landing-test.example/api"), ("keyName", "other_key")] {
+            let mut app = RustGisApp::with_sample();
+            typed_form(&mut app, "ogcapi", "header", "RGSYNTH_first_login");
+            save(&mut app).unwrap();
+            let id = app.ui.connection.id.clone().unwrap();
+            open_edit(&mut app, &id).unwrap();
+            type_login(&mut app.ui.connection, RIGHT);
+            start_test(&mut app);
+            finish_test(&mut app);
+            assert!(!login_lost(&app));
+
+            app.run("connection.edit", json!({"id": id, field: value})).unwrap();
+            assert!(save(&mut app).unwrap_err().contains("cleared the login"));
+            let saved = app.session.connections.find(&id).unwrap();
+            assert_eq!(if field == "address" { &saved.address } else { &saved.key_name }, value);
+            assert!(!web::logged_in(&app.session, saved));
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn save_leaves_a_pending_token_generation_to_its_caller() {
+        if crate::isolate_account_test("connectionui::tests::save_leaves_a_pending_token_generation_to_its_caller") {
+            return;
+        }
+        let _turn = crate::fetching::turn();
+        landing_service(Ok(r#"{"collections":[]}"#), "/api/collections");
+        arcgis_token::set_generator(|_, _, _, done| done(Ok(arcgis_token::Credential::new("RGSYNTH_generated", None).unwrap())));
+        let mut app = RustGisApp::with_sample();
+        typed_form(&mut app, "ogcapi", "arcgis", "");
+        save(&mut app).unwrap();
+        let id = app.ui.connection.id.clone().unwrap();
+        open_edit(&mut app, &id).unwrap();
+        type_login(&mut app.ui.connection, RIGHT);
+        start_test(&mut app);
+        finish_test(&mut app);
+        assert!(!login_lost(&app));
+
+        let params =
+            json!({"id":id, "tokenEndpoint":"https://landing-test.example/arcgis/tokens/generateToken", "password":"RGSYNTH_input"});
+        assert_eq!(app.run("connection.generateToken", params).unwrap()["pending"], true);
+        assert!(save(&mut app).unwrap_err().contains("cleared the login"));
+        let saved = app.session.connections.find(&id).unwrap();
+        assert!(!web::logged_in(&app.session, saved));
+        assert_eq!(app.run("connection.tokenStatus", json!({"id": id})).unwrap()["loggedIn"], true);
     }
 
     #[test]
