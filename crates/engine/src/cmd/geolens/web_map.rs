@@ -19,9 +19,9 @@ use serde_json::{Value, json};
 use sha2::Digest;
 
 use super::desktop::{
-    Capabilities, Ended, Exported, Message, Scratch, UNSAVED, UPLOAD_WAIT, WAIT, accepted, at_most, capabilities, connect, dataset_id,
-    date_fields, dates_note, export, flag, follow, mark_sent, new_key, on_server_dataset, one_line, page, refusal, refused_request,
-    refused_status, refused_why, same_server, saved_with, to_go_ahead, unique_map, valid_key, wrote,
+    Capabilities, Ended, Exported, Message, Scratch, UNSAVED, UPLOAD_WAIT, WAIT, accepted, at_most, capabilities, catalog_title, connect,
+    dataset_id, date_fields, dates_note, export, flag, follow, mark_sent, new_key, on_server_dataset, one_line, page, refusal,
+    refused_request, refused_status, refused_why, same_server, saved_with, to_go_ahead, unique_map, valid_key, wrote,
 };
 use super::map::{self, Shows};
 use super::style::{Loss, LossKind};
@@ -550,6 +550,7 @@ pub(super) fn analyze_work(s: &Session, p: &Value) -> Result<Work, String> {
     let other_project = remote.as_ref().map(|r| r.project.clone()).filter(|r| !r.is_empty() && Some(r) != project.as_ref());
     let republish = remote.as_ref().is_some_and(|r| !r.project.is_empty());
     let layouts = s.project.layouts.len();
+    let catalog_cut = catalog_title(&s.title()).1;
     let (tables, tables_note) = tables_left(&s.project, &t.m.name);
     let hidden_tiles: Vec<String> = t.m.tiles.iter().filter(|t| !t.visible).map(|t| t.name.clone()).collect();
     Ok(Box::new(move || {
@@ -567,6 +568,7 @@ pub(super) fn analyze_work(s: &Session, p: &Value) -> Result<Work, String> {
         let rows = listed_with_counts(m, rows, &shows, &on_server);
         let removed = taken_off(m, &shows, &recorded);
         let mut notes = Notes::new();
+        notes.extend(catalog_cut);
         let named = |keep: &dyn Fn(&Value) -> bool| -> Option<String> {
             let names: Vec<String> = rows.iter().filter(|r| keep(r)).filter_map(|r| r["name"].as_str().map(str::to_string)).collect();
             (!names.is_empty()).then(|| at_most(names, 10, "layer(s)").join(", "))
@@ -1364,7 +1366,7 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
     let project_crs = s.project.coordinate_system;
     let view_size = s.view_size;
     let (tables, tables_note) = tables_left(&s.project, &name);
-    let catalog = s.title();
+    let (catalog, catalog_cut) = catalog_title(&s.title());
     let opened = s.opened;
     let file_name = Path::new(&project).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     Ok(Box::new(move || {
@@ -1403,6 +1405,7 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
         let dir = Scratch::new()?;
         let mut sent: Vec<Sent> = Vec::new();
         let mut notes = Notes::new();
+        notes.extend(catalog_cut);
         // Each upload, cancelled when nothing will use it; best effort, as the server drops an
         // unclaimed upload itself in time.
         let cancel = |job: &str| {
@@ -1529,7 +1532,7 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
         let manifest = |dry_run: bool, with_datasets: bool| {
             let mut body = json!({
                 "manifest_version": "2",
-                "catalog": {"title": catalog.chars().take(200).collect::<String>()},
+                "catalog": {"title": catalog},
                 "client": {"id": "rustgis", "version": env!("CARGO_PKG_VERSION"), "app": concat!("RustGIS ", env!("CARGO_PKG_VERSION")), "project": file_name},
                 "dry_run": dry_run,
                 "maps": [plan.entry],

@@ -781,6 +781,14 @@ mod desktop {
         (titles, said)
     }
 
+    /// The project's name as the manifest's catalog title, and what to say when it is cut.
+    pub(super) fn catalog_title(name: &str) -> (String, Option<Note>) {
+        const MOST: usize = 200;
+        let cut = name.chars().count() > MOST;
+        let note = cut.then(|| Note::plain(format!("the project's name is sent to GeoLens cut to {MOST} characters")));
+        (name.chars().take(MOST).collect(), note)
+    }
+
     /// What publishing `layer` on its own leaves out or cuts of its name and its fields' aliases.
     fn cut_notes(layer: &rustgis_map::Layer) -> Vec<Note> {
         let mut said = titles(&layer.dataset.fields).1;
@@ -859,6 +867,7 @@ mod desktop {
                 plan.layer.dataset.fields.iter().map(|f| json!({"name": f.name, "type": f.ty.label(), "alias": f.alias})).collect();
             notes.push(format!("{layer}: fields hidden in the attribute table are published too"));
             notes.extend(cut_notes(&plan.layer));
+            notes.extend(catalog_title(&plan.catalog).1);
             if exported.features == 0 {
                 notes.push(Note::plain(format!("{layer} has no features with a shape to publish (publish.empty)")));
             }
@@ -1546,10 +1555,11 @@ mod desktop {
             if !titled.is_empty() {
                 entry["attributes"] = json!(titled);
             }
+            let (catalog, catalog_cut) = catalog_title(&plan.catalog);
             let manifest = |dry_run: bool| {
                 json!({
                     "manifest_version": "2",
-                    "catalog": {"title": plan.catalog.chars().take(200).collect::<String>()},
+                    "catalog": {"title": catalog},
                     "client": {"id": "rustgis", "version": env!("CARGO_PKG_VERSION"), "app": concat!("RustGIS ", env!("CARGO_PKG_VERSION")), "project": file_name},
                     "dry_run": dry_run,
                     "datasets": [entry],
@@ -1562,6 +1572,7 @@ mod desktop {
                 notes.extend(dates_note(&layer, date_fields(&plan.layer)));
             }
             notes.extend(cut_notes(&plan.layer));
+            notes.extend(catalog_cut);
             let dry = match cache::post_named_blocking(&apply_url, cache::Body::Json(&manifest(true)), WAIT)
                 .map_err(refused_request)
                 .and_then(|a| entry_for(&a.bytes, &remote.dataset_key, true))

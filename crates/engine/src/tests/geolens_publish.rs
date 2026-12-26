@@ -4262,6 +4262,31 @@ fn geolens_publish_sends_field_aliases_and_says_how_many_it_leaves_out() {
     }
 }
 
+/// The project's name goes along as the manifest's catalog title.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_project_name_that_is_sent_cut_is_said() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("catalog-title");
+    let (mut s, c) = map_session(&server, &d);
+    for (n, cut) in [(200, false), (201, true)] {
+        for target in [json!({"connection": c, "layer": "pontos"}), json!({"connection": c, "target": "webMap"})] {
+            s.project.name = "p".repeat(n);
+            server.forget();
+            for command in ["share.analyzeGeoLens", "share.publishGeoLens"] {
+                let mark = s.notice_mark();
+                s.run(command, &target).unwrap();
+                let said = s.notices_since(mark).iter().filter(|n| n.text.contains("project's name is sent to GeoLens cut to 200")).count();
+                assert_eq!(said, usize::from(cut), "{command} {target} {n}");
+                s.run("project.save", &json!({})).unwrap();
+            }
+            let applied = server.applied();
+            assert!(!applied.is_empty() && applied.iter().all(|m| m["catalog"]["title"] == "p".repeat(200)), "{applied:?}");
+        }
+    }
+}
+
 /// A login GeoLens can't use is said with the way out, and another refusal by its reason; neither
 /// repeats the JSON of the answer.
 #[cfg(not(target_arch = "wasm32"))]
