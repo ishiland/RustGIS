@@ -3827,9 +3827,9 @@ fn a_partial_publish_from_a_copy_keeps_the_refused_datasets_project() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn undo_restores_the_publisher_of_each_dataset_after_a_map_update() {
+fn undo_restores_the_publisher_of_each_dataset_after_a_map_or_layer_update() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
-    for refused in [false, true] {
+    for (map, refused) in [(false, false), (false, true), (true, false), (true, true)] {
         let server = GeoLens::new();
         let d = dir("undo-map-update");
         let (mut s, c) = map_session(&server, &d);
@@ -3837,19 +3837,36 @@ fn undo_restores_the_publisher_of_each_dataset_after_a_map_update() {
         let copy = d.0.join("copy.rgis");
         publish_map(&mut s, &c, json!({})).unwrap();
         let own = analyze_pontos(&mut s, &c, json!({})).unwrap();
+        let mut elsewhere = item(90, true);
+        elsewhere.remote.as_mut().unwrap().dataset_key = pontos_key(&s, 0);
+        s.project.shared.push(elsewhere.clone());
         s.run("project.save", &json!({"path": copy})).unwrap();
         s.run("share.removeItem", &json!({"item": own["item"]})).unwrap();
+        let replacement = if map {
+            None
+        } else {
+            let next = analyze_pontos(&mut s, &c, json!({})).unwrap();
+            assert_ne!(next["item"], own["item"]);
+            assert_eq!(next["datasetKey"], own["datasetKey"]);
+            Some(next["item"].clone())
+        };
         server.behaviour.lock().unwrap().refuse_title = refused.then_some("pontos");
-        let result = publish_map(&mut s, &c, json!({"update": true}));
+        let result = if map {
+            publish_map(&mut s, &c, json!({"update": true}))
+        } else {
+            s.run("share.publishGeoLens", &json!({"connection": c, "layer": "pontos", "update": true}))
+        };
         let (publisher, other) = if refused {
             let error = result.unwrap_err();
-            assert!(error.contains("pontos: ") && error.contains("outros (updated)"), "{error}");
+            assert!(error.contains("A099"), "{error}");
+            assert!(!map || error.contains("outros (updated)"), "{error}");
             (&original, &copy)
         } else {
             result.unwrap();
             (&copy, &original)
         };
         server.behaviour.lock().unwrap().refuse_title = None;
+        assert!(s.project.shared.contains(&elsewhere), "the same key on another server is a different dataset");
         assert!(s.undo());
         s.run("project.save", &json!({})).unwrap();
         s.run("project.save", &json!({"path": original})).unwrap();
@@ -3864,6 +3881,19 @@ fn undo_restores_the_publisher_of_each_dataset_after_a_map_update() {
         let done = s.run("share.publishGeoLens", &layer).unwrap();
         assert_eq!(done["status"], "updated");
         assert_eq!(done["item"], own["item"]);
+        if let Some(id) = replacement {
+            // Both items are live now. Updating the original also changes the replacement's publisher.
+            s.run("project.save", &json!({"path": other})).unwrap();
+            let mut update = layer.clone();
+            update["update"] = json!(true);
+            s.run("share.publishGeoLens", &update).unwrap();
+            s.run("project.save", &json!({"path": publisher})).unwrap();
+            s.run("project.open", &json!({"path": publisher})).unwrap();
+            server.forget();
+            let error = s.run("share.publishGeoLens", &json!({"connection": c, "layer": "pontos", "item": id})).unwrap_err();
+            assert!(error.starts_with("(publish.update)") && error.contains(&other.display().to_string()), "{error}");
+            assert!(server.asked().is_empty());
+        }
         assert_eq!(server.state.lock().unwrap().datasets.len(), 2);
     }
 }

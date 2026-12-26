@@ -20,8 +20,8 @@ use sha2::Digest;
 
 use super::desktop::{
     Capabilities, Ended, Exported, Message, Scratch, UNSAVED, UPLOAD_WAIT, WAIT, accepted, at_most, capabilities, catalog_title, connect,
-    dataset_id, date_fields, dates_note, export, flag, follow, mark_sent, new_key, on_server_dataset, one_line, page, refusal,
-    refused_request, refused_status, refused_why, same_server, saved_with, to_go_ahead, unique_map, valid_key, wrote,
+    dataset_id, date_fields, dates_note, export, flag, follow, mark_dataset_sent, new_key, on_server_dataset, one_line, page, refusal,
+    refused_request, refused_status, refused_why, same_server, saved_with, sent_item, to_go_ahead, unique_map, valid_key, wrote,
 };
 use super::map::{self, Shows};
 use super::style::{Loss, LossKind};
@@ -1139,8 +1139,6 @@ struct Record {
     datasets: Vec<Taken>,
     /// The layers read from the server that the map shows, once the map is sent.
     refs: Vec<u32>,
-    /// The items of layers published on their own, by id and key.
-    layers: Vec<(u32, String)>,
     /// What the exports have to say to the session.
     exported: Vec<Then>,
 }
@@ -1168,29 +1166,28 @@ impl Record {
     /// Marks the items as sent, whichever project they are in: their keys say they are the ones.
     /// None when the map's item is gone.
     fn mark<'a>(&self, s: &'a mut Session) -> Option<&'a mut SharedItem> {
-        for (id, key) in &self.layers {
-            let Some(d) = self.datasets.iter().find(|d| d.key == *key) else { continue };
-            let Some(i) = mark_sent(s, *id, key, &self.project, &self.connection) else { continue };
-            d.mark_layer(i);
+        for d in &self.datasets {
+            mark_dataset_sent(s, &self.server, &d.key, &self.project, &self.connection, |i| d.mark_layer(i));
         }
-        // Undo can bring back an item removed before the map published its dataset.
-        for i in s.project.removed_shared.iter_mut().filter(|i| i.kind == super::desktop::KIND) {
-            let Some(r) = i.remote.as_mut().filter(|r| same_server(&r.server, &self.server)) else { continue };
-            let Some(d) = self.datasets.iter().find(|d| d.key == r.dataset_key) else { continue };
-            r.project.clone_from(&self.project);
-            r.connection.clone_from(&self.connection);
-            d.mark_layer(i);
+        let item = sent_item(s, self.id, MAP_KIND, &self.server, &self.key)?;
+        let r = item.remote.as_mut()?;
+        // A partial publish from a copy can leave some datasets with their previous publisher.
+        if r.project != self.project {
+            for d in r.datasets.iter_mut().filter(|d| d.sent && !d.key.is_empty() && d.project.is_empty()) {
+                d.project.clone_from(&r.project);
+            }
         }
-        let item = mark_sent(s, self.id, &self.key, &self.project, &self.connection)?;
+        r.project.clone_from(&self.project);
+        r.connection.clone_from(&self.connection);
         for taken in &self.datasets {
-            if let Some(d) = item.remote.as_mut().and_then(|r| r.datasets.iter_mut().find(|d| d.key == taken.key)) {
+            if let Some(d) = r.datasets.iter_mut().find(|d| d.key == taken.key) {
                 d.sent = true;
                 d.project.clear();
                 d.id = taken.id_after(d.id.take());
                 d.layer.clone_from(&taken.layer);
             }
         }
-        for d in item.remote.iter_mut().flat_map(|r| &mut r.datasets).filter(|d| d.key.is_empty() && self.refs.contains(&d.layer_id)) {
+        for d in r.datasets.iter_mut().filter(|d| d.key.is_empty() && self.refs.contains(&d.layer_id)) {
             d.sent = true;
         }
         Some(item)
@@ -1365,7 +1362,6 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
         )
     };
     // The items of layers published on their own: the map's publish updates their datasets.
-    let mut own: Vec<(u32, String)> = Vec::new();
     let mut own_sent: Vec<String> = Vec::new();
     for i in s.project.shared.iter().filter(|i| i.kind == super::desktop::KIND) {
         let Some(r) = i.remote.as_ref().filter(|r| same_server(&r.server, &t.api)) else { continue };
@@ -1378,7 +1374,6 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
         if !r.project.is_empty() {
             own_sent.push(r.dataset_key.clone());
         }
-        own.push((i.id, r.dataset_key.clone()));
     }
     // A layer published on its own has a newer record than the map's.
     if !update
@@ -1429,7 +1424,6 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
             opened,
             datasets: Vec::new(),
             refs: Vec::new(),
-            layers: own,
             exported: Vec::new(),
         };
         let dir = Scratch::new()?;

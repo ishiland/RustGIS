@@ -1061,37 +1061,42 @@ mod desktop {
         }
     }
 
-    /// Marks item `id` as sent to the server from `project`, once the server may have applied it.
-    /// The key, not the project it is in, says it is the item: the project may have been reopened.
-    pub(super) fn mark_sent<'a>(s: &'a mut Session, id: u32, key: &str, project: &str, connection: &str) -> Option<&'a mut SharedItem> {
-        let at = s.project.shared.iter().position(|i| i.id == id && i.remote.as_ref().is_some_and(|r| r.dataset_key == key))?;
+    /// The live item that started a publish, even if the project was reopened meanwhile.
+    pub(super) fn sent_item<'a>(s: &'a mut Session, id: u32, kind: &str, server: &str, key: &str) -> Option<&'a mut SharedItem> {
+        let at = s.project.shared.iter().position(|i| {
+            i.id == id && i.kind == kind && i.remote.as_ref().is_some_and(|r| r.dataset_key == key && same_server(&r.server, server))
+        })?;
         s.mark_unsaved();
-        // If the layer's item is removed, its maps still supply the dataset key and publisher.
-        let source = s.project.shared.get(at)?;
-        if source.kind == KIND
-            && let Some(remote) = &source.remote
-        {
-            let server = remote.server.clone();
-            let items = s.project.shared.iter_mut().chain(&mut s.project.removed_shared);
-            for map in items.filter(|i| i.kind == super::MAP_KIND).filter_map(|i| i.remote.as_mut()) {
-                if same_server(&map.server, &server) {
-                    for d in map.datasets.iter_mut().filter(|d| d.sent && d.key == key) {
-                        d.project = if map.project == project { String::new() } else { project.to_string() };
-                    }
+        s.project.shared.get_mut(at)
+    }
+
+    /// Undo can restore several items for one dataset. All of them need its last publisher,
+    /// even when another item sent it or the map sent it without a layer item.
+    pub(super) fn mark_dataset_sent(
+        s: &mut Session,
+        server: &str,
+        key: &str,
+        project: &str,
+        connection: &str,
+        mut mark_layer: impl FnMut(&mut SharedItem),
+    ) {
+        let mut found = false;
+        for i in s.project.shared.iter_mut().chain(&mut s.project.removed_shared) {
+            let Some(r) = i.remote.as_mut().filter(|r| same_server(&r.server, server)) else { continue };
+            if i.kind == KIND && r.dataset_key == key {
+                (r.project, r.connection) = (project.to_string(), connection.to_string());
+                mark_layer(i);
+                found = true;
+            } else if i.kind == super::MAP_KIND {
+                for d in r.datasets.iter_mut().filter(|d| d.sent && d.key == key) {
+                    d.project = if r.project == project { String::new() } else { project.to_string() };
+                    found = true;
                 }
             }
         }
-        let item = s.project.shared.get_mut(at)?;
-        if let Some(r) = item.remote.as_mut() {
-            // A partial publish from a copy can leave some datasets with their previous publisher.
-            if r.project != project {
-                for d in r.datasets.iter_mut().filter(|d| d.sent && !d.key.is_empty() && d.project.is_empty()) {
-                    d.project.clone_from(&r.project);
-                }
-            }
-            (r.project, r.connection) = (project.to_string(), connection.to_string());
+        if found {
+            s.mark_unsaved();
         }
-        Some(item)
     }
 
     /// An optional true or false.
@@ -1646,9 +1651,10 @@ mod desktop {
             // Apply may have committed. Report an uncertain result at completion, where a late
             // Cancel can't replace it with a cancellation of the export.
             let unconfirmed = |why: String| {
-                let (id, key, project, connection) = (item.id, remote.dataset_key.clone(), project.clone(), plan.connection.clone());
+                let (server, key, project, connection) =
+                    (server.clone(), remote.dataset_key.clone(), project.clone(), plan.connection.clone());
                 let then: Then = Box::new(move |s: &mut Session, _: &mut Value| {
-                    mark_sent(s, id, &key, &project, &connection);
+                    mark_dataset_sent(s, &server, &key, &project, &connection, |_| {});
                     Err(super::unconfirmed(why))
                 });
                 wrote(Value::Null, Notes::new(), Some(then))
@@ -1748,19 +1754,22 @@ mod desktop {
                     inner(s, out)?;
                 }
                 let replaced = s.opened != opened;
-                match mark_sent(s, id, &key, &project, &connection) {
+                // A failed job can still be retried on the server with this key.
+                mark_dataset_sent(s, &server, &key, &project, &connection, |i| {
+                    if let Some(r) = i.remote.as_mut() {
+                        r.dataset_id = if created { dataset.clone() } else { dataset.clone().or(r.dataset_id.take()) };
+                    }
+                    if created {
+                        i.path = link.clone().unwrap_or_default();
+                    } else if failed.is_none()
+                        && let Some(link) = &link
+                    {
+                        i.path.clone_from(link);
+                    }
+                });
+                match sent_item(s, id, KIND, &server, &key) {
                     Some(i) => {
-                        if let Some(r) = i.remote.as_mut() {
-                            // A create replaces a dataset that is gone: its id and page go with it.
-                            r.dataset_id = if created { dataset.clone() } else { dataset.clone().or(r.dataset_id.take()) };
-                        }
-                        if created {
-                            i.path = link.clone().unwrap_or_default();
-                        }
-                        // The server took the apply, and a failed job can be retried there with this
-                        // key, so even then the item stays marked as sent.
                         if failed.is_none() {
-                            i.path = link.clone().unwrap_or_else(|| i.path.clone());
                             (i.updated, i.bytes, i.this_session) = (crate::cmd::sharing::now(), bytes, true);
                         }
                     }
