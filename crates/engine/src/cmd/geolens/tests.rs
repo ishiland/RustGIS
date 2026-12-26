@@ -249,9 +249,10 @@ fn labels_carry_their_field_size_colours_and_place() {
     let l = m.layer_mut(id).unwrap();
     l.renderer = Renderer::Single(sym("1b9e77", "ffffff", 1.0, 10.0));
     l.labels.enabled = true;
+    // A label's points are 1/72 inch, GeoLens's pixels 1/96; the symbols' sizes are pixels in both.
     let c = &mut l.labels.default;
     (c.field, c.size, c.color, c.halo, c.halo_color, c.placement) =
-        ("name".into(), 12.0, rgb("1f2937"), true, Some(rgb("ffffff")), LabelPlacement::Above);
+        ("name".into(), 9.0, rgb("1f2937"), true, Some(rgb("ffffff")), LabelPlacement::Above);
     let (st, loss) = styled(l);
     assert_eq!(st.label_config.unwrap(), case("point_label_halo")["label_config"]);
     assert!(loss.is_empty(), "{loss:?}");
@@ -262,7 +263,7 @@ fn labels_carry_their_field_size_colours_and_place() {
     l.labels.enabled = true;
     let c = &mut l.labels.default;
     (c.field, c.size, c.color, c.halo, c.halo_color, c.halo_width, c.placement) =
-        ("street".into(), 11.0, rgb("374151"), true, Some(rgb("ffffff")), Some(1.0), LabelPlacement::Curved);
+        ("street".into(), 8.25, rgb("374151"), true, Some(rgb("ffffff")), Some(0.75), LabelPlacement::Curved);
     let (st, loss) = styled(l);
     let want = case("line_label_along_line");
     assert_eq!((paint(&st), st.label_config.unwrap()), (want["paint"].clone(), want["label_config"].clone()));
@@ -1002,11 +1003,12 @@ fn label_sizes_and_halos_are_sent_within_what_geolens_takes() {
     let l = m.layer_mut(id).unwrap();
     l.labels.enabled = true;
     let c = &mut l.labels.default;
-    // A QGIS label of 10 pt is 13.33 RustGIS pixels (1/96 inch), as RustGIS draws it: sent as is.
-    (c.field, c.size, c.halo, c.halo_color, c.halo_width) = ("name".into(), 13.33, true, Some(rgb("ffffff").with_alpha(128)), Some(1.0));
+    // RustGIS draws a label of 10 points 13.3 pixels high.
+    (c.field, c.size, c.halo, c.halo_color, c.halo_width) = ("name".into(), 10.0, true, Some(rgb("ffffff").with_alpha(128)), Some(1.0));
     let (st, loss) = styled(l);
     let cfg = st.label_config.unwrap();
     assert_eq!((cfg["fontSize"].as_f64(), cfg["haloColor"].as_str()), (Some(13.33), Some("rgba(255, 255, 255, 0.502)")));
+    assert_eq!(cfg["haloWidth"], 1.33);
     assert!(loss.is_empty(), "{loss:?}");
 
     let c = &mut l.labels.default;
@@ -1014,11 +1016,11 @@ fn label_sizes_and_halos_are_sent_within_what_geolens_takes() {
     let (st, loss) = styled(l);
     let cfg = st.label_config.unwrap();
     assert_eq!((cfg["fontSize"].as_f64(), cfg["haloWidth"].as_f64()), (Some(512.0), Some(1.5)));
-    assert_eq!(kinds(&loss)[0], ("label_style", "its size 900 is published as 512, a size GeoLens takes"));
+    assert_eq!(kinds(&loss)[0], ("label_style", "its size of 900 points is published as 512 pixels, a size GeoLens takes"));
     l.labels.default.halo_width = Some(30.0);
     let (st, loss) = styled(l);
     assert_eq!(st.label_config.unwrap()["haloWidth"].as_f64(), Some(20.0));
-    assert!(kinds(&loss).iter().any(|k| k.1.starts_with("its halo 30 wide is published 20 wide")), "{loss:?}");
+    assert!(kinds(&loss).iter().any(|k| k.1.starts_with("its halo of 40 pixels is published as 20,")), "{loss:?}");
 }
 
 #[test]

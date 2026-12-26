@@ -151,12 +151,18 @@ fn alpha(c: Rgba) -> f64 {
     (f64::from(c.a()) / 255.0 * 1000.0).round() / 1000.0
 }
 
-/// A RustGIS size as a short decimal (an `f32` widened shows its rounding). RustGIS's sizes are
-/// already CSS pixels, 1/96 inch (a QGIS or ArcGIS style's points are read as 96/72 of them), and
-/// it draws each as one logical pixel on screen, so the web style takes them as they are, as
-/// RustGIS's own web style does.
+/// A RustGIS symbol's size or line width as a short decimal (an `f32` widened shows its rounding).
+/// They are already CSS pixels, 1/96 inch (a QGIS or ArcGIS style's points are read as 96/72 of
+/// them), and RustGIS draws each as one logical pixel on screen, so the web style takes them as
+/// they are, as RustGIS's own web style does. Labels are sized otherwise ([`text_px`]).
 fn px(v: f32) -> f64 {
     (f64::from(v) * 100.0).round() / 100.0
+}
+
+/// A label's size or halo width in CSS pixels. RustGIS keeps those in points of 1/72 inch, and
+/// draws each as 1.33 logical pixels.
+fn text_px(v: f32) -> f64 {
+    (f64::from(v) * 96.0 / 72.0 * 100.0).round() / 100.0
 }
 
 /// A whole number as an integer, so the JSON reads `13`, not `13.0`.
@@ -959,10 +965,14 @@ fn labels(l: &Layer, ds: &Dataset, kind: Geom, loss: &mut Losses<'_>) -> Option<
     let mut cfg = Map::new();
     cfg.insert("column".into(), json!(f.name));
     // GeoLens takes sizes above 0 up to 512 and halos up to 20 wide, and refuses the map otherwise.
-    let size = px(c.size);
+    let size = text_px(c.size);
     let fitted = if size.is_finite() { size.clamp(0.5, MAX_LABEL_SIZE) } else { 10.0 };
     if fitted != size {
-        loss.add("labels", LossKind::LabelStyle, format!("its size {} is published as {}, a size GeoLens takes", c.size, fitted));
+        loss.add(
+            "labels",
+            LossKind::LabelStyle,
+            format!("its size of {} points is published as {} pixels, a size GeoLens takes", c.size, fitted),
+        );
     }
     cfg.insert("fontSize".into(), num(fitted));
     cfg.insert("textColor".into(), json!(hex(c.color)));
@@ -972,10 +982,14 @@ fn labels(l: &Layer, ds: &Dataset, kind: Geom, loss: &mut Losses<'_>) -> Option<
     if c.halo {
         let halo = c.halo_color_for(c.color);
         cfg.insert("haloColor".into(), json!(if halo.a() < 255 { rgba(halo) } else { hex(halo) }));
-        let width = c.halo_width.map_or(1.5, px);
+        let width = c.halo_width.map_or(1.5, text_px);
         let fitted = if width.is_finite() { width.clamp(0.0, MAX_HALO_WIDTH) } else { 1.5 };
         if fitted != width {
-            loss.add("labels", LossKind::LabelStyle, format!("its halo {width} wide is published {fitted} wide, the widest GeoLens takes"));
+            loss.add(
+                "labels",
+                LossKind::LabelStyle,
+                format!("its halo of {width} pixels is published as {fitted}, the widest GeoLens takes"),
+            );
         }
         cfg.insert("haloWidth".into(), num(fitted));
     } else {
