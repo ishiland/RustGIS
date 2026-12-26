@@ -2239,6 +2239,12 @@ pub const DOWNLOAD: &str = "rustgis-download:";
 const LIMITED_DOWNLOAD: &str = "rustgis-download-limit:";
 // A bounded Test Connection read, not a long user download, even at local reach.
 const TILE_SAMPLE: &str = "rustgis-tile-sample:";
+const DOCUMENT_TEST: &str = "rustgis-document-test:";
+
+/// Whether the fetcher must get a fresh answer for the login being tested.
+pub fn is_login_test(url: &str) -> bool {
+    (url.starts_with(DOCUMENT_TEST) || url.starts_with(TILE_SAMPLE)) && rustgis_data::login_address::is_wrapper(split_download_limit(url).0)
+}
 
 /// The most bytes a data download may have.
 pub const MAX_DOWNLOAD: usize = if cfg!(target_arch = "wasm32") { 256 << 20 } else { 512 << 20 };
@@ -2255,7 +2261,7 @@ pub fn split_download_limit(url: &str) -> (&str, Option<usize>) {
     if let Some(url) = url.strip_prefix(TILE_SAMPLE) {
         return (url, Some(MAX_BYTES));
     }
-    if let Some(marked) = url.strip_prefix(LIMITED_DOWNLOAD)
+    if let Some(marked) = url.strip_prefix(LIMITED_DOWNLOAD).or_else(|| url.strip_prefix(DOCUMENT_TEST))
         && let Some((limit, url)) = marked.split_once(':')
         && let Ok(limit) = limit.parse::<usize>()
     {
@@ -2482,9 +2488,10 @@ pub fn download_detailed_with_origin(url: &str, max: usize, done: DoneFetchedDet
     download_fetched_reaching(url, max, DOWNLOAD_TIMEOUT, &[], Reaching::Any, done);
 }
 
-/// [`download_detailed_with_origin`], giving up after `timeout` natively.
-pub fn download_detailed_within_with_origin(url: &str, max: usize, timeout: std::time::Duration, done: DoneFetchedDetailed) {
-    download_fetched_reaching(url, max, timeout, &[], Reaching::Any, done);
+/// Tests a connection's document with optional tighter byte and native time limits for a linked list.
+pub fn download_test_document(url: &str, limits: Option<(usize, Duration)>, done: DoneFetchedDetailed) {
+    let (max, timeout) = limits.unwrap_or((MAX_DOWNLOAD, DOWNLOAD_TIMEOUT));
+    download_marked_reaching(url, format!("{DOCUMENT_TEST}{max}:{url}"), timeout, &[], Reaching::Any, done);
 }
 
 /// Like [`download_within`], preserving the final post-redirect [`crate::address::Origin`] and
@@ -2587,6 +2594,17 @@ fn download_fetched_reaching(
     reaching: Reaching,
     done: DoneFetchedDetailed,
 ) {
+    download_marked_reaching(url, download_address(url, max), timeout, omit, reaching, done);
+}
+
+fn download_marked_reaching(
+    url: &str,
+    marked: String,
+    timeout: std::time::Duration,
+    omit: &'static [u16],
+    reaching: Reaching,
+    done: DoneFetchedDetailed,
+) {
     if let Err(e) = check_current() {
         done(Err(Failure::new(url, e)));
         return;
@@ -2602,7 +2620,6 @@ fn download_fetched_reaching(
         done(Err(Failure::new(url, e)));
         return;
     }
-    let marked = download_address(url, max);
     IN_FLIGHT.fetch_add(1, Ordering::Relaxed);
     // The failure names the address asked for, not the marked one fetched.
     let asked = url.to_string();

@@ -6,7 +6,7 @@ use rustgis_engine::connections::tile_test::{self, Outcome, Sample};
 use rustgis_engine::connections::{
     Connection, DATABASE_KINDS, LoginReason, LoginRequest, SERVICE_KINDS as WEB_KINDS, WEB, database_key, database_label, login_origin,
 };
-use rustgis_engine::data::login_address;
+use rustgis_engine::data::{login_address, secrets::Secret};
 use rustgis_engine::render::rustgis_tiles::address::Reach;
 use rustgis_engine::render::rustgis_tiles::failure::{Failure, Reason};
 use rustgis_engine::render::rustgis_tiles::{arcgis_token, cache, logins, s3};
@@ -106,14 +106,18 @@ pub struct Generating {
     then_test: bool,
 }
 
-/// A login that passed a Test and what it passed for. The form's boxes stay empty, and as it
-/// holds a secret this has no Debug.
+/// The login sent by Test, including consent for an insecure address, which Test also clears.
+struct TestedLogin {
+    secret: Secret,
+    allow_insecure: bool,
+}
+
+/// A login that passed a Test and what it passed for. The form's boxes stay empty.
 struct Passed {
     opened: u64,
     login_changes: u64,
     form: Value,
-    /// The parameters `connection.login` takes for it.
-    login: Value,
+    login: TestedLogin,
 }
 
 /// Authority and form identity for one off-frame Test. Dropping the pending Test revokes its
@@ -134,7 +138,7 @@ pub struct TestContext {
     /// Where a redirect led to the first document, when its link leads elsewhere from there.
     moved: Option<Moved>,
     /// The login typed for a saved connection, as [`Passed`] keeps it if the Test passes.
-    typed: Option<Value>,
+    typed: Option<TestedLogin>,
     _login: Option<web::TemporaryProbe>,
 }
 
@@ -857,7 +861,7 @@ fn definition(st: &State) -> Value {
     p
 }
 
-fn secrets(st: &State, p: &mut Value) -> Result<(), String> {
+fn secrets(st: &State, p: &mut Value, tested: Option<&TestedLogin>) -> Result<(), String> {
     if DATABASE_KINDS.contains(&st.kind.as_str()) && !st.password.is_empty() {
         p["password"] = json!(st.password);
     }
@@ -868,20 +872,26 @@ fn secrets(st: &State, p: &mut Value) -> Result<(), String> {
             }
         }
     }
+    let allow_insecure = tested.map_or(st.allow_insecure, |login| login.allow_insecure);
     if WEB_KINDS.contains(&st.kind.as_str()) && st.auth == "arcgis" {
         // What was typed is refused with its reason, never dropped to log in with another login.
-        if let Some(token) = pasted_token(st)? {
+        let token = match tested {
+            Some(login) => Some(arcgis_token::Credential::parse(login.secret.expose()).map_err(translated)?),
+            None => pasted_token(st)?,
+        };
+        if let Some(token) = token {
             p["token"] = json!(token.token.expose());
             if let Some(at) = token.expires_at {
                 p["expiresAt"] = json!(at);
             }
-            p["allowInsecure"] = json!(st.allow_insecure);
+            p["allowInsecure"] = json!(allow_insecure);
         }
     } else if WEB_KINDS.contains(&st.kind.as_str()) {
         let (key, value) = if st.auth == "basic" { ("password", &st.password) } else { ("apiKey", &st.api_key) };
+        let value = tested.map_or(value.as_str(), |login| login.secret.expose());
         if !st.auth.is_empty() && !value.is_empty() {
             p[key] = json!(value);
-            p["allowInsecure"] = json!(st.allow_insecure);
+            p["allowInsecure"] = json!(allow_insecure);
         }
     }
     Ok(())
@@ -919,11 +929,11 @@ fn pasted_token(st: &State) -> Result<Option<arcgis_token::Credential>, String> 
 
 /// The secret a service login of the form sends as its method does: the password (basic), the
 /// key, or an ArcGIS token's private payload.
-fn login_secret(st: &State) -> Result<String, String> {
+fn login_secret(st: &State) -> Result<Secret, String> {
     match st.auth.as_str() {
-        "basic" => Ok(st.password.clone()),
-        "arcgis" => Ok(pasted_token(st)?.map(|token| token.payload().expose().to_string()).unwrap_or_default()),
-        _ => Ok(st.api_key.clone()),
+        "basic" => Ok(Secret::new(&st.password)),
+        "arcgis" => Ok(pasted_token(st)?.map_or_else(|| Secret::new(""), |token| token.payload())),
+        _ => Ok(Secret::new(&st.api_key)),
     }
 }
 
@@ -1037,7 +1047,7 @@ pub fn start_test(app: &mut RustGisApp) {
         if let Some(address) = &query_address {
             p["address"] = json!(address);
         }
-    } else if let Err(e) = secrets(&app.ui.connection, &mut p) {
+    } else if let Err(e) = secrets(&app.ui.connection, &mut p, None) {
         clear_tested(&mut app.ui.connection);
         app.dialogs.error = Some(e);
         return;
@@ -1078,8 +1088,7 @@ pub fn start_test(app: &mut RustGisApp) {
         if let Some(address) = &query_address {
             q["address"] = json!(address);
         }
-        let mut params = json!({});
-        let secret = match secrets(&app.ui.connection, &mut params).and_then(|()| login_secret(&app.ui.connection)) {
+        let secret = match login_secret(&app.ui.connection) {
             Ok(secret) => secret,
             Err(e) => {
                 clear_tested(&mut app.ui.connection);
@@ -1096,8 +1105,8 @@ pub fn start_test(app: &mut RustGisApp) {
             key_name: st.key_name.clone(),
             ..Default::default()
         };
-        let result = web::temporary_probe(&connection, &secret, st.allow_insecure, url);
-        typed = st.id.is_some().then_some(params);
+        let result = web::temporary_probe(&connection, secret.expose(), st.allow_insecure, url);
+        typed = st.id.is_some().then_some(TestedLogin { secret, allow_insecure: st.allow_insecure });
         clear_tested(&mut app.ui.connection);
         match result {
             Ok((url, login)) => (url, Some(login)),
@@ -1147,10 +1156,11 @@ pub fn start_test(app: &mut RustGisApp) {
     } else {
         let land = slot.clone();
         let asked = url.clone();
-        cache::download_with_origin(
+        cache::download_test_document(
             &url,
+            None,
             Box::new(move |r| {
-                let r = r.map(|fetched| {
+                let r = r.map_err(|failure| failure.coded_text()).map(|fetched| {
                     // What a document read from the internet links to is asked for only there.
                     if fetched.origin.reach() == Reach::Public {
                         cache::restrict_to_public(&asked);
@@ -1174,10 +1184,9 @@ fn test_linked(app: &mut RustGisApp, next: &str, connected: String, context: Tes
     let land = std::sync::Arc::downgrade(&slot);
     let watch = land.clone();
     cache::with_still(std::sync::Arc::new(move || watch.strong_count() != 0), || {
-        cache::download_detailed_within_with_origin(
+        cache::download_test_document(
             &url,
-            LINKED_BYTES,
-            LINKED_WAIT,
+            Some((LINKED_BYTES, LINKED_WAIT)),
             Box::new(move |r| {
                 if let Some(land) = land.upgrade() {
                     let given = r.map(|f| (is_list(&f.bytes), f.origin.url().to_string()));
@@ -1227,8 +1236,7 @@ fn misplaced(context: &TestContext, given: &Result<(bool, String), Failure>) -> 
     context.moved.as_ref().is_some_and(|moved| match given {
         // The same address can be written with a default port, a capital in its host or a last slash.
         Ok((_, at)) => bare(&rustgis_engine::data::ogc::json_url(at)).trim_end_matches('/') != moved.list.trim_end_matches('/'),
-        // A refused login is named as one, wherever the list is.
-        Err(failure) => failure.status().is_some_and(|status| !matches!(status, 401 | 403)),
+        Err(failure) => matches!(failure.status(), Some(404 | 410)),
     })
 }
 
@@ -1702,7 +1710,7 @@ fn save(app: &mut RustGisApp) -> Result<(), String> {
             check_generation(st)?;
         } else {
             let secret = login_secret(st)?;
-            web::check_login_secret(&connection, &secret).map_err(|e| translated(&e))?;
+            web::check_login_secret(&connection, secret.expose()).map_err(|e| translated(&e))?;
         }
     } else if service && st.auth == "arcgis" {
         // An expiry typed with no token is a mistake to say, not to drop.
@@ -1773,9 +1781,9 @@ fn save(app: &mut RustGisApp) -> Result<(), String> {
         crate::connectiontree::refresh(app, Some(&id));
         return Ok(());
     }
-    let mut login = app.ui.connection.passed.take().filter(|_| passed).map_or_else(|| json!({}), |p| p.login);
-    login["id"] = json!(id);
-    secrets(&app.ui.connection, &mut login)?;
+    let tested = app.ui.connection.passed.take().filter(|_| passed);
+    let mut login = json!({"id": id});
+    secrets(&app.ui.connection, &mut login, tested.as_ref().map(|p| &p.login))?;
     let database = DATABASE_KINDS.contains(&app.ui.connection.kind.as_str());
     if database || service && store {
         login["remember"] = json!(app.ui.connection.remember);
@@ -3163,12 +3171,15 @@ mod tests {
         let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let log = asked.clone();
         cache::set_fetcher(move |url, done| {
+            let fresh = cache::is_login_test(&url);
             let url = cache::split_download_limit(&url).0.to_string();
             let login = logins::apply(&url).unwrap();
             let sent = login.as_ref().map(|l| format!("{} {}", l.url, l.header.as_ref().map_or("", |(_, v)| v.as_str())));
             let plain = logins::inner(&url).to_string();
             // Another test's late request may come through this fetcher.
             if plain.contains("landing-test.example") {
+                assert_eq!(fresh, login.is_some(), "only a login test must bypass the browser cache");
+                assert!(!cache::is_login_test(&url), "a regular read with this login keeps its cache policy");
                 log.lock().unwrap().push((plain.clone(), sent.is_some()));
             }
             let right = [RIGHT.to_string(), logins::basic("reader", RIGHT)];
@@ -3501,6 +3512,9 @@ mod tests {
                 open_edit(&mut app, &id).unwrap();
                 type_login(&mut app.ui.connection, RIGHT);
                 app.ui.connection.allow_insecure = scheme == "http";
+                if auth == "arcgis" {
+                    app.ui.connection.token_expires = i64::MAX.to_string();
+                }
                 start_test(&mut app);
                 finish_test(&mut app);
                 assert_eq!(app.dialogs.error, None, "{auth} {scheme}");
@@ -3518,6 +3532,10 @@ mod tests {
                     _ => web::known_secret(&mut app.session, &c).unwrap().expose().to_string(),
                 };
                 assert_eq!(given(&mut app), RIGHT, "{auth} {scheme}");
+                if auth == "arcgis" {
+                    let saved = web::known_secret(&mut app.session, &c).unwrap();
+                    assert_eq!(arcgis_token::Credential::parse(saved.expose()).unwrap().expires_at, Some(i64::MAX));
+                }
                 assert!(!app.session.log.entries().any(|e| e.params.to_string().contains(RIGHT)), "{auth} {scheme}");
                 // What this computer remembers is still the first one.
                 app.run("connection.logout", json!({"id":id})).unwrap();
@@ -3885,13 +3903,16 @@ mod tests {
     }
 
     #[test]
-    fn a_login_refused_for_the_list_of_a_moved_page_is_said_as_refused() {
+    fn only_a_missing_list_of_a_moved_page_suggests_another_address() {
         use rustgis_engine::render::rustgis_tiles::address::Origin;
         let _turn = crate::fetching::turn();
         for (status, says) in [
             ("HTTP 401", "refused this login (HTTP 401)"),
             ("HTTP 403", "refused this login (HTTP 403)"),
             ("HTTP 404", "redirects to https://landing-test.example/deep/api/."),
+            ("HTTP 410", "redirects to https://landing-test.example/deep/api/."),
+            ("HTTP 429", "couldn't be read (HTTP 429)"),
+            ("HTTP 503", "couldn't be read (HTTP 503)"),
         ] {
             cache::set_fetcher_with_origin(move |url, _, done, _| {
                 let page = br#"{"title":"Town","links":[{"rel":"data","type":"application/json","href":"collections"}]}"#;
