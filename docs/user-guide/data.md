@@ -1342,8 +1342,9 @@ starts, RustGIS clears the password, key or token and the confirmation from the 
 asks you to type the login again instead of saving the connection without it.
 For a saved connection, **Save** right after a test that passed uses the login you tested, for this
 session only. If the test failed, the answer came from another origin (which never gets the login),
-you changed the form or logged out since, or **Remember on this computer** is ticked, **Save** asks
-for the new login again and leaves the connection's own as it was.
+you changed the form since, the connection was logged in or out since (by a script, for example), or
+**Remember on this computer** is ticked, **Save** asks for the new login again and leaves the
+connection's own as it was.
 The test itself does not save the connection.
 Test status masks echoed login credentials, and the command log keeps response sizes rather than
 response bodies.

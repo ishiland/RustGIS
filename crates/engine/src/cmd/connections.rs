@@ -1030,6 +1030,7 @@ fn login_command(s: &mut Session, p: &Value) -> CmdResult {
 /// (`connection.tokenStatus`) shares.
 fn finished_login(s: &mut Session, c: Connection, answers: bool, result: Reopened) -> CmdResult {
     if web::is_service(&c) {
+        web::count_change(s, &c.id);
         if answers {
             web::adopt(s, &c);
         }

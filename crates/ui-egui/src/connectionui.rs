@@ -110,7 +110,7 @@ pub struct Generating {
 /// holds a secret this has no Debug.
 struct Passed {
     opened: u64,
-    logouts: u64,
+    login_changes: u64,
     form: Value,
     /// The parameters `connection.login` takes for it.
     login: Value,
@@ -120,8 +120,8 @@ struct Passed {
 /// temporary login, including when a late download still owns the detached result slot.
 pub struct TestContext {
     opened: u64,
-    /// The connection's [`logouts`] as the Test started.
-    logouts: u64,
+    /// The connection's [`login_changes`] as the Test started.
+    login_changes: u64,
     form: Value,
     /// Capture the displayed translation so a language change cannot orphan this Test's status.
     status: &'static str,
@@ -1118,7 +1118,7 @@ pub fn start_test(app: &mut RustGisApp) {
     let status = tl!("Testing…");
     let context = TestContext {
         opened: app.session.opened,
-        logouts: logouts(app),
+        login_changes: login_changes(app),
         form: definition(&app.ui.connection),
         status,
         url: url.clone(),
@@ -1191,14 +1191,15 @@ fn test_linked(app: &mut RustGisApp, next: &str, connected: String, context: Tes
 }
 
 /// Whether a linked document is a list an OGC API links to: collections, tile sets or one tile
-/// set, which links to its tiles as `item`. A sign-in page or an error may come with status 200 too.
+/// set, which has a `dataType` (OGC API Tiles requires it) and links to its tiles as `item`. A
+/// sign-in page or an error may come with status 200 too.
 fn is_list(bytes: &[u8]) -> bool {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let item = |link: &Value| {
         link["rel"].as_str().is_some_and(|rel| rel == "item" || rel.ends_with("/item"))
             && link["href"].as_str().is_some_and(|href| !href.trim().is_empty())
     };
-    let tiles = |v: &Value| v["links"].as_array().is_some_and(|links| links.iter().any(item));
+    let tiles = |v: &Value| v["dataType"].is_string() && v["links"].as_array().is_some_and(|links| links.iter().any(item));
     serde_json::from_slice::<Value>(bytes).is_ok_and(|v| v["collections"].is_array() || v["tilesets"].is_array() || tiles(&v))
 }
 
@@ -1226,7 +1227,8 @@ fn misplaced(context: &TestContext, given: &Result<(bool, String), Failure>) -> 
     context.moved.as_ref().is_some_and(|moved| match given {
         // The same address can be written with a default port, a capital in its host or a last slash.
         Ok((_, at)) => bare(&rustgis_engine::data::ogc::json_url(at)).trim_end_matches('/') != moved.list.trim_end_matches('/'),
-        Err(failure) => failure.status().is_some(),
+        // A refused login is named as one, wherever the list is.
+        Err(failure) => failure.status().is_some_and(|status| !matches!(status, 401 | 403)),
     })
 }
 
@@ -1431,15 +1433,15 @@ fn poll_requests(app: &mut RustGisApp) {
 /// answer read `at` an address got it: the transport leaves the login's binding on that address
 /// only when no redirect led to another origin.
 fn test_passed(app: &mut RustGisApp, context: TestContext, said: String, at: &str) {
-    let TestContext { opened, logouts, form, typed, .. } = context;
-    app.ui.connection.passed = typed.filter(|_| login_address::is_wrapper(at)).map(|login| Passed { opened, logouts, form, login });
+    let TestContext { opened, login_changes, form, typed, .. } = context;
+    app.ui.connection.passed = typed.filter(|_| login_address::is_wrapper(at)).map(|login| Passed { opened, login_changes, form, login });
     app.dialogs.info = Some(said);
 }
 
-/// How often the open form's connection was logged out: Save must not log it in again with a login
-/// tested before a logout, or by a Test still under way.
-fn logouts(app: &RustGisApp) -> u64 {
-    app.ui.connection.id.as_deref().map_or(0, |id| web::logouts(&app.session, id))
+/// How often the open form's connection was logged in or out: Save must not log it in with a login
+/// tested before that, or by a Test still under way.
+fn login_changes(app: &RustGisApp) -> u64 {
+    app.ui.connection.id.as_deref().map_or(0, |id| web::login_changes(&app.session, id))
 }
 
 pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
@@ -1457,10 +1459,10 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
         }
         return;
     }
-    // A logout leaves no login behind here either.
-    let now = logouts(app);
-    app.ui.connection.passed.take_if(|p| p.logouts != now);
-    let stale = |c: &TestContext| c.opened != app.session.opened || c.logouts != now || c.form != definition(&app.ui.connection);
+    // A logout leaves no login behind here either, and a newer login wins.
+    let now = login_changes(app);
+    app.ui.connection.passed.take_if(|p| p.login_changes != now);
+    let stale = |c: &TestContext| c.opened != app.session.opened || c.login_changes != now || c.form != definition(&app.ui.connection);
     if let Some(status) = app.ui.connection.test.as_ref().filter(|(_, _, c)| stale(c)).map(|(_, _, c)| c.status) {
         app.ui.connection.test = None;
         // What the form's own Log Out said stays.
@@ -1644,11 +1646,12 @@ fn clear_tested(st: &mut State) {
     st.remember = remember;
 }
 
-/// Whether Save takes the login the last Test passed with: the form is as it was tested, nothing
-/// is typed over it, and it isn't to be remembered, which takes a typed login.
+/// Whether Save takes the login the last Test passed with: the form is as it was tested, the
+/// connection wasn't logged in or out since, nothing is typed over it, and it isn't to be
+/// remembered, which takes a typed login.
 fn login_passed(app: &RustGisApp) -> bool {
     let st = &app.ui.connection;
-    let same = |p: &Passed| p.opened == app.session.opened && p.logouts == logouts(app) && p.form == definition(st);
+    let same = |p: &Passed| p.opened == app.session.opened && p.login_changes == login_changes(app) && p.form == definition(st);
     !st.remember && !typed_secrets(st) && st.passed.as_ref().is_some_and(same)
 }
 
@@ -3252,15 +3255,24 @@ mod tests {
             (Ok("\u{feff}{\"collections\":[]}"), own, None),
             (Ok(r#"{"tilesets":[]}"#), own, None),
             (Ok(r#"{"error":"login required","links":[]}"#), own, Some("something other than its list of layers")),
-            (Ok(r#"{"links":[{"rel":"item","href":"/tiles/{tileMatrix}/{tileRow}/{tileCol}"}]}"#), own, None),
+            (Ok(r#"{"dataType":"map","links":[{"rel":"item","href":"/tiles/{tileMatrix}/{tileRow}/{tileCol}"}]}"#), own, None),
             (
-                Ok(r#"{"links":[{"rel":"http://www.opengis.net/def/rel/ogc/1.0/item","href":"/tiles/{tileMatrix}/{tileRow}/{tileCol}"}]}"#),
+                Ok(
+                    r#"{"dataType":"vector","links":[{"rel":"http://www.opengis.net/def/rel/ogc/1.0/item","href":"/tiles/{tileMatrix}/{tileRow}/{tileCol}"}]}"#,
+                ),
                 own,
                 None,
             ),
             // An item that leads nowhere is no tile set.
-            (Ok(r#"{"error":"login required","links":[{"rel":"item"}]}"#), own, Some("something other than its list of layers")),
-            (Ok(r#"{"links":[{"rel":"item","href":" "}]}"#), own, Some("something other than its list of layers")),
+            (Ok(r#"{"dataType":"map","links":[{"rel":"item"}]}"#), own, Some("something other than its list of layers")),
+            (Ok(r#"{"dataType":"map","links":[{"rel":"item","href":" "}]}"#), own, Some("something other than its list of layers")),
+            // Nor is a document with an item that doesn't say what data its tiles hold.
+            (
+                Ok(r#"{"error":"login required","links":[{"rel":"item","href":"/login"}]}"#),
+                own,
+                Some("something other than its list of layers"),
+            ),
+            (Ok(r#"{"dataType":null,"links":[{"rel":"item","href":"/login"}]}"#), own, Some("something other than its list of layers")),
             (Err("larger than 8388608 bytes"), own, Some("is too long for this test to check")),
             (Err("999999999 bytes is too large"), own, Some("is too long for this test to check")),
             // A list at another origin is asked without the login, so its refusal isn't the login's.
@@ -3656,6 +3668,40 @@ mod tests {
     }
 
     #[test]
+    fn save_leaves_a_login_made_elsewhere_since_the_test() {
+        let _turn = crate::fetching::turn();
+        landing_service(Ok(r#"{"collections":[]}"#), "/api/collections");
+        // A login that failed changes nothing, so Save takes the tested one.
+        for (finished, script, member, kept) in
+            [(true, false, "apiKey", true), (false, false, "apiKey", true), (true, true, "apiKey", true), (true, false, "password", false)]
+        {
+            let mut app = RustGisApp::with_sample();
+            typed_form(&mut app, "ogcapi", "header", "RGSYNTH_first_login");
+            save(&mut app).unwrap();
+            let c = app.session.connections.connections[0].clone();
+            open_edit(&mut app, &c.id).unwrap();
+            type_login(&mut app.ui.connection, RIGHT);
+            start_test(&mut app);
+            if finished {
+                finish_test(&mut app);
+            }
+            let params = json!({"id": c.id, member: "RGSYNTH_newer_login"});
+            let made = if script {
+                app.run("script.run", json!({"script": format!("connection.login {params}")}))
+            } else {
+                app.run("connection.login", params)
+            };
+            assert_eq!(made.is_ok(), kept, "{finished} {script} {member}");
+            if !finished {
+                finish_test(&mut app);
+            }
+            assert_eq!(save(&mut app).is_err(), kept, "{finished} {script} {member}");
+            let login = if kept { "RGSYNTH_newer_login" } else { RIGHT };
+            assert!(web::known_secret(&mut app.session, &c).unwrap().expose() == login, "{finished} {script} {member}");
+        }
+    }
+
+    #[test]
     fn a_page_read_where_it_was_asked_is_not_read_again_for_its_link() {
         let page = br#"{"links":[{"rel":"data","type":"application/json","href":"collections"}]}"#;
         let asked = "https://landing-test.example/api?f=json";
@@ -3834,6 +3880,35 @@ mod tests {
     }
 
     #[test]
+    fn a_login_refused_for_the_list_of_a_moved_page_is_said_as_refused() {
+        use rustgis_engine::render::rustgis_tiles::address::Origin;
+        let _turn = crate::fetching::turn();
+        for (status, says) in [
+            ("HTTP 401", "refused this login (HTTP 401)"),
+            ("HTTP 403", "refused this login (HTTP 403)"),
+            ("HTTP 404", "redirects to https://landing-test.example/deep/api/."),
+        ] {
+            cache::set_fetcher_with_origin(move |url, _, done, _| {
+                let page = br#"{"title":"Town","links":[{"rel":"data","type":"application/json","href":"collections"}]}"#;
+                let linked = logins::inner(cache::split_download_limit(&url).0).contains("/collections");
+                done(if linked {
+                    Err(status.into())
+                } else {
+                    let origin = Origin::named("https://landing-test.example/deep/api/");
+                    Ok(cache::Fetched { validators: Default::default(), bytes: page.to_vec(), origin })
+                });
+            });
+            let mut app = RustGisApp::with_sample();
+            typed_form(&mut app, "ogcapi", "header", RIGHT);
+            start_test(&mut app);
+            finish_test(&mut app);
+            let said = app.dialogs.error.clone().unwrap_or_default();
+            assert!(said.contains(says), "{status}: {said}");
+        }
+        cache::clear_fetcher();
+    }
+
+    #[test]
     fn failed_unsaved_service_probe_clears_credentials() {
         let mut app = RustGisApp::with_sample();
         for auth in ["basic", "header", "query"] {
@@ -3923,7 +3998,7 @@ mod tests {
             open_new(&mut app, "wmts").unwrap();
             let context = TestContext {
                 opened: app.session.opened,
-                logouts: 0,
+                login_changes: 0,
                 form: definition(&app.ui.connection),
                 status,
                 url: String::new(),
