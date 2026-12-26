@@ -3867,7 +3867,15 @@ fn undo_restores_the_publisher_of_each_dataset_after_a_map_or_layer_update() {
         };
         server.behaviour.lock().unwrap().refuse_title = None;
         assert!(s.project.shared.contains(&elsewhere), "the same key on another server is a different dataset");
-        assert!(s.undo());
+        let ids = |s: &Session| s.project.shared.iter().map(|i| i.id).collect::<Vec<_>>();
+        let remaining = ids(&s);
+        s.run("edit.undo", &Value::Null).unwrap();
+        let restored = ids(&s);
+        assert_eq!(restored.len(), remaining.len() + 1);
+        s.run("edit.redo", &Value::Null).unwrap();
+        assert_eq!(ids(&s), remaining, "Redo removes only the original item, even when others share its key");
+        s.run("edit.undo", &Value::Null).unwrap();
+        assert_eq!(ids(&s), restored);
         s.run("project.save", &json!({})).unwrap();
         s.run("project.save", &json!({"path": original})).unwrap();
 

@@ -5984,10 +5984,7 @@ impl Session {
                 gone.clone_from(i);
             }
         }
-        let removed = |p: &Project, i: &cmd::sharing::SharedItem| {
-            let key = |i: &cmd::sharing::SharedItem| i.remote.as_ref().map(|r| r.dataset_key.clone());
-            i.remote.is_some() && p.removed_shared.iter().any(|gone| key(gone) == key(i))
-        };
+        let removed = |p: &Project, i: &cmd::sharing::SharedItem| i.remote.is_some() && p.removed_shared.iter().any(|gone| gone.is_same(i));
         let mut live: Vec<_> = before.shared.iter().filter(|i| i.remote.is_some() && !removed(&self.project, i)).cloned().collect();
         // Copies share layer ids. A live binding survives only if it still names the same layer.
         for item in &mut live {
