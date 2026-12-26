@@ -1131,6 +1131,7 @@ struct Record {
     id: u32,
     key: String,
     project: String,
+    server: String,
     connection: String,
     map: String,
     /// The session's project when the publish began.
@@ -1149,6 +1150,18 @@ impl Taken {
     fn id_after(&self, before: Option<String>) -> Option<String> {
         self.dataset.clone().or(before.filter(|_| !self.created))
     }
+
+    fn mark_layer(&self, item: &mut SharedItem) {
+        if self.created {
+            item.path.clear();
+        }
+        if let Some(link) = &self.link {
+            item.path.clone_from(link);
+        }
+        if let Some(r) = item.remote.as_mut() {
+            r.dataset_id = self.id_after(r.dataset_id.take());
+        }
+    }
 }
 
 impl Record {
@@ -1158,15 +1171,15 @@ impl Record {
         for (id, key) in &self.layers {
             let Some(d) = self.datasets.iter().find(|d| d.key == *key) else { continue };
             let Some(i) = mark_sent(s, *id, key, &self.project, &self.connection) else { continue };
-            if d.created {
-                i.path.clear();
-            }
-            if let Some(link) = &d.link {
-                i.path.clone_from(link);
-            }
-            if let Some(r) = i.remote.as_mut() {
-                r.dataset_id = d.id_after(r.dataset_id.take());
-            }
+            d.mark_layer(i);
+        }
+        // Undo can bring back an item removed before the map published its dataset.
+        for i in s.project.removed_shared.iter_mut().filter(|i| i.kind == super::desktop::KIND) {
+            let Some(r) = i.remote.as_mut().filter(|r| same_server(&r.server, &self.server)) else { continue };
+            let Some(d) = self.datasets.iter().find(|d| d.key == r.dataset_key) else { continue };
+            r.project.clone_from(&self.project);
+            r.connection.clone_from(&self.connection);
+            d.mark_layer(i);
         }
         let item = mark_sent(s, self.id, &self.key, &self.project, &self.connection)?;
         for taken in &self.datasets {
@@ -1410,6 +1423,7 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
             id: item.id,
             key: key.clone(),
             project,
+            server: server.clone(),
             connection,
             map: m.name.clone(),
             opened,

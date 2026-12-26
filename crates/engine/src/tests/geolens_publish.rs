@@ -3827,6 +3827,49 @@ fn a_partial_publish_from_a_copy_keeps_the_refused_datasets_project() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn undo_restores_the_publisher_of_each_dataset_after_a_map_update() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    for refused in [false, true] {
+        let server = GeoLens::new();
+        let d = dir("undo-map-update");
+        let (mut s, c) = map_session(&server, &d);
+        let original = d.0.join("m.rgis");
+        let copy = d.0.join("copy.rgis");
+        publish_map(&mut s, &c, json!({})).unwrap();
+        let own = analyze_pontos(&mut s, &c, json!({})).unwrap();
+        s.run("project.save", &json!({"path": copy})).unwrap();
+        s.run("share.removeItem", &json!({"item": own["item"]})).unwrap();
+        server.behaviour.lock().unwrap().refuse_title = refused.then_some("pontos");
+        let result = publish_map(&mut s, &c, json!({"update": true}));
+        let (publisher, other) = if refused {
+            let error = result.unwrap_err();
+            assert!(error.contains("pontos: ") && error.contains("outros (updated)"), "{error}");
+            (&original, &copy)
+        } else {
+            result.unwrap();
+            (&copy, &original)
+        };
+        server.behaviour.lock().unwrap().refuse_title = None;
+        assert!(s.undo());
+        s.run("project.save", &json!({})).unwrap();
+        s.run("project.save", &json!({"path": original})).unwrap();
+
+        let layer = json!({"connection": c, "layer": "pontos", "item": own["item"]});
+        s.run("project.open", &json!({"path": other})).unwrap();
+        server.forget();
+        let error = s.run("share.publishGeoLens", &layer).unwrap_err();
+        assert!(error.starts_with("(publish.update)") && error.contains(&publisher.display().to_string()), "{error}");
+        assert!(server.asked().is_empty());
+        s.run("project.open", &json!({"path": publisher})).unwrap();
+        let done = s.run("share.publishGeoLens", &layer).unwrap();
+        assert_eq!(done["status"], "updated");
+        assert_eq!(done["item"], own["item"]);
+        assert_eq!(server.state.lock().unwrap().datasets.len(), 2);
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn a_copy_updates_a_dataset_the_server_has_only_when_told() {
     let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let server = GeoLens::new();
