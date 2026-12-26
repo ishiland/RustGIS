@@ -422,18 +422,26 @@ fn a_view_and_its_bookmarks_keep_the_way_they_face_and_their_tilt() {
 }
 
 #[test]
-fn a_view_past_the_zooms_geolens_shows_is_listed() {
+fn a_view_past_the_zooms_geolens_shows_is_sent_at_the_nearest_and_listed() {
     let (mut m, _) = map_with(POLYGONS, "parcels");
-    let mut listed = |res: f64| {
-        m.camera = rustgis_map::Camera::new(rustgis_geom::Coord::new(0.0, 0.0), res);
+    let center = rustgis_geom::lonlat_to_merc(rustgis_geom::Coord::new(-71.09, 42.36));
+    let mut sent = |res: f64| {
+        m.camera = rustgis_map::Camera::new(center, res);
         let p = map::plan(&m, "k", &|l: &Layer| Shows::Upload(format!("k-l{}", l.id)), &[]);
-        (p.entry["view"]["zoom"].as_f64().unwrap(), p.loss.iter().any(|l| l.path == "settings" && l.detail.contains("wider than zoom 1")))
+        let said = p.loss.iter().filter(|l| l.path == "settings").map(|l| l.detail.clone()).collect::<String>();
+        let view = &p.entry["view"];
+        let at = [&view["center"][0], &view["center"][1]].map(|v| (v.as_f64().unwrap() * 100.0).round() / 100.0);
+        assert_eq!(at, [-71.09, 42.36], "the centre stays the map's");
+        (view["zoom"].as_f64().unwrap(), said)
     };
+    let (wide, close) = ("wider than zoom 1 (GeoLens opens it at 1,", "closer than zoom 22 (GeoLens opens it at 22)");
     // Zoom 0 is 78,271.5 metres a pixel, and each zoom halves it.
-    for (res, zoom, said) in
-        [(78_271.5, 0.0, true), (39_135.0, 1.0, false), (0.0187, 22.0, false), (0.0093, 23.0, true), (0.001, 24.0, true)]
+    for (res, zoom, want) in
+        [(78_271.5, 1.0, wide), (59_300.0, 1.0, wide), (39_135.0, 1.0, ""), (0.0187, 22.0, ""), (0.0093, 22.0, close), (0.001, 22.0, close)]
     {
-        assert_eq!(listed(res), (zoom, said), "{res}");
+        let (at, said) = sent(res);
+        assert_eq!(at, zoom, "{res}");
+        assert!(said.contains(want) && said.is_empty() == want.is_empty(), "{res}: {said}");
     }
 }
 

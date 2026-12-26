@@ -28,7 +28,8 @@ const MAX_BOOKMARK_NAME: usize = 120;
 const BOOKMARK_VIEW: (f64, f64) = (1280.0, 800.0);
 /// The most GeoLens tilts a map, in degrees; it answers a steeper view with a warning.
 const MAX_PITCH: f64 = 60.0;
-/// The zooms GeoLens's map goes to; it takes a view from 0 to 24, and shows one past these at the nearest.
+/// The zooms GeoLens's map goes to. A closer view would stop the publish with a warning, and a wider
+/// one opens at the widest.
 const VIEW_ZOOMS: std::ops::RangeInclusive<f64> = 1.0..=22.0;
 
 /// What a layer's map layer shows.
@@ -100,8 +101,9 @@ fn micro(v: f64) -> f64 {
 
 /// The camera as the manifest's `view`: the map's centre in longitude and latitude (whatever its
 /// projection), the Web Mercator zoom that draws the same ground per pixel there, and which way it
-/// faces and tilts, in MapLibre's degrees as RustGIS has them.
-fn view_of(m: &Map) -> Option<Value> {
+/// faces and tilts, in MapLibre's degrees as RustGIS has them. A zoom past those GeoLens's map goes
+/// to is the nearest of them, and comes with what to say of it.
+fn view_of(m: &Map) -> Option<(Value, Option<&'static str>)> {
     let c = m.center_lonlat();
     let ground = m.ground_res();
     let world = 2.0 * crate::render::rustgis_tiles::template::HALF_WORLD;
@@ -109,10 +111,18 @@ fn view_of(m: &Map) -> Option<Value> {
     if !(c.x.is_finite() && c.y.is_finite() && zoom.is_finite()) {
         return None;
     }
-    let zoom = (zoom.clamp(0.0, 24.0) * 100.0).round() / 100.0;
+    let drawn = (zoom * 100.0).round() / 100.0;
+    let zoom = drawn.clamp(*VIEW_ZOOMS.start(), *VIEW_ZOOMS.end());
+    // MapLibre keeps the poles at a window's edges, so a tall one can't keep a centre far from the
+    // equator at zoom 1.
+    let past = match drawn {
+        z if z > zoom => Some("a view closer than zoom 22 (GeoLens opens it at 22)"),
+        z if z < zoom => Some("a view wider than zoom 1 (GeoLens opens it at 1, nearer the equator in a tall window)"),
+        _ => None,
+    };
     let (bearing, pitch) = facing(&m.camera);
     let center = [micro(c.x.clamp(-180.0, 180.0)), micro(c.y.clamp(-90.0, 90.0))];
-    Some(json!({"center": center, "zoom": zoom, "bearing": style::num(bearing), "pitch": style::num(pitch)}))
+    Some((json!({"center": center, "zoom": zoom, "bearing": style::num(bearing), "pitch": style::num(pitch)}), past))
 }
 
 /// The bearing and pitch published for a camera, the pitch within what GeoLens tilts to.
@@ -218,8 +228,7 @@ pub(super) fn plan(m: &Map, map_key: &str, shows: &dyn Fn(&Layer) -> Shows, base
             }
         }
     }
-    let view = view_of(m);
-    let zoom = view.as_ref().and_then(|v| v["zoom"].as_f64());
+    let (view, past) = view_of(m).unzip();
     let steep = std::iter::once(&m.camera).chain(m.bookmarks.iter().map(|b| &b.camera)).any(|c| c.pitch > MAX_PITCH);
     let settings: Vec<&str> = [
         (m.projection != rustgis_map::Projection::WebMercator, "its projection (GeoLens draws Web Mercator)"),
@@ -233,10 +242,10 @@ pub(super) fn plan(m: &Map, map_key: &str, shows: &dyn Fn(&Layer) -> Shows, base
             "pop-ups of only the layer selected in the Layers pane (GeoLens shows every layer's)",
         ),
         (steep, "a view or bookmark tilted past 60 degrees (GeoLens tilts to 60)"),
-        (zoom.is_some_and(|z| !VIEW_ZOOMS.contains(&z)), "a view closer than zoom 22 or wider than zoom 1 (GeoLens's map stops there)"),
     ]
     .into_iter()
     .filter_map(|(on, what)| on.then_some(what))
+    .chain(past.flatten())
     .collect();
     if !settings.is_empty() {
         loss.push(map_loss("settings", LossKind::SymbolStyle, format!("the map's own settings aren't published: {}", settings.join(", "))));
