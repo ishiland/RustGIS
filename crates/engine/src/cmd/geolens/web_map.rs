@@ -1203,9 +1203,19 @@ impl Record {
         }
     }
 
+    /// Only accepted uploads contribute field cuts. The other losses belong to the map itself.
+    fn report_losses(&self, notes: &mut Notes, losses: &mut Vec<Loss>, map_written: bool) {
+        losses.retain(|l| match &l.dataset_key {
+            Some(key) => self.datasets.iter().any(|d| d.key == *key),
+            None => map_written,
+        });
+        notes.extend(loss_notes(&self.map, losses));
+    }
+
     /// A publish that stopped after the server may have taken a part of it: `why`, said once its
     /// items are marked. Given as the run's end, so that a late Cancel can't hide it.
-    fn stopped(mut self, notes: Notes, why: String) -> Wrote {
+    fn stopped(mut self, mut notes: Notes, mut losses: Vec<Loss>, why: String) -> Wrote {
+        self.report_losses(&mut notes, &mut losses, false);
         let then: Then = Box::new(move |s: &mut Session, _: &mut Value| {
             for said in std::mem::take(&mut self.exported) {
                 said(s, &mut Value::Null)?;
@@ -1648,7 +1658,7 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
                     // The server may have taken it, so its uploads are left to it.
                     Err(e) => {
                         (record.datasets, record.refs) = (sent.iter().map(maybe).collect(), refs());
-                        return Ok(record.stopped(notes, super::unconfirmed(e)));
+                        return Ok(record.stopped(notes, Vec::new(), super::unconfirmed(e)));
                     }
                 },
             };
@@ -1754,14 +1764,14 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
             };
             if waits && rustgis_data::progress::check().is_err() {
                 let why = format!("{unconfirmed}{} was cancelled after its datasets were sent. {}{NO_MAP}", m.name, what_went(&rows));
-                return Ok(record.stopped(with_changes(notes, &first, &server), why));
+                return Ok(record.stopped(with_changes(notes, &first, &server), plan.loss, why));
             }
             if !stops.is_empty() {
                 let end =
                     if waits { NO_MAP } else { "The map was published. Publish again to finish: it updates the same map and datasets" };
                 let why = format!("{unconfirmed}{server}: {}. {}{end}", at_most(stops, 20, "problem(s)").join("; "), what_went(&rows));
                 if waits {
-                    return Ok(record.stopped(with_changes(notes, &first, &server), why));
+                    return Ok(record.stopped(with_changes(notes, &first, &server), plan.loss, why));
                 }
                 stop = Some(why);
             }
@@ -1780,6 +1790,7 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
                         } else {
                             Ok(record.stopped(
                                 with_changes(notes, &first, &server),
+                                plan.loss,
                                 format!("{}. {}{NO_MAP}", e.trim_end_matches('.'), what_went(&rows)),
                             ))
                         };
@@ -1791,7 +1802,7 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
                     Err(e) => {
                         record.refs = refs();
                         let e = if rows.is_empty() { e } else { format!("{e}. {}", what_went(&rows).trim_end()) };
-                        return Ok(record.stopped(with_changes(notes, &first, &server), super::unconfirmed(e)));
+                        return Ok(record.stopped(with_changes(notes, &first, &server), plan.loss, super::unconfirmed(e)));
                     }
                 };
                 if refused(&result) {
@@ -1799,7 +1810,7 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
                         Err(refusal(&server, &result))
                     } else {
                         let why = format!("{}. {}{NO_MAP}", refused_why(&server, &result), what_went(&rows));
-                        Ok(record.stopped(with_changes(notes, &first, &server), why))
+                        Ok(record.stopped(with_changes(notes, &first, &server), plan.loss, why))
                     };
                 }
                 result
@@ -1821,9 +1832,7 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
                 m.name
             ));
         }
-        for n in loss_notes(&m.name, &plan.loss) {
-            notes.push(n);
-        }
+        record.report_losses(&mut notes, &mut plan.loss, true);
         if let Some(left) = tables_note {
             notes.push(left);
         }

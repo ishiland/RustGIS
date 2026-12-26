@@ -85,6 +85,8 @@ pub(super) struct Loss {
     pub path: String,
     pub kind: LossKind,
     pub detail: String,
+    /// A cut to the dataset itself, which GeoLens can take even if it refuses the map.
+    pub dataset_key: Option<String>,
 }
 
 /// The loss items of one layer.
@@ -96,8 +98,12 @@ pub(super) struct Losses<'a> {
 impl Losses<'_> {
     /// `part` is where in the layer (`style`, `labels`, `zoom`), empty for the layer itself.
     pub fn add(&mut self, part: &str, kind: LossKind, detail: impl Into<String>) {
+        self.add_for(part, kind, detail, None);
+    }
+
+    pub fn add_for(&mut self, part: &str, kind: LossKind, detail: impl Into<String>, dataset_key: Option<String>) {
         let path = if part.is_empty() { format!("layers[{}]", self.layer) } else { format!("layers[{}].{part}", self.layer) };
-        self.items.push(Loss { layer: self.layer.to_string(), path, kind, detail: detail.into() });
+        self.items.push(Loss { layer: self.layer.to_string(), path, kind, detail: detail.into(), dataset_key });
     }
 }
 

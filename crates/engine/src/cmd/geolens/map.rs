@@ -88,7 +88,7 @@ fn one_line(text: &str) -> String {
 
 /// A loss item of the map itself, at `path`.
 fn map_loss(path: &str, kind: LossKind, detail: String) -> Loss {
-    Loss { layer: String::new(), path: path.into(), kind, detail }
+    Loss { layer: String::new(), path: path.into(), kind, detail, dataset_key: None }
 }
 
 fn round3(v: f64) -> f64 {
@@ -348,7 +348,7 @@ fn layer_entry(
         Shows::Upload(k) => {
             let (attributes, left) = super::desktop::titles(&l.dataset.fields);
             for left in left {
-                losses.add("fields", LossKind::OverLimit, left);
+                losses.add_for("fields", LossKind::OverLimit, left, Some(k.clone()));
             }
             uploads.push(Upload { key: k.clone(), title: clip(&l.name, MAX_TITLE, "Layer"), raster, attributes });
             json!({"dataset_key": k})

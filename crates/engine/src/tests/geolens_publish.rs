@@ -4447,6 +4447,51 @@ fn geolens_publish_sends_field_aliases_and_says_how_many_it_leaves_out() {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_stopped_map_publish_reports_only_the_aliases_of_datasets_taken() {
+    use rustgis_data::loss::LossCode;
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("map-aliases");
+    let (mut s, c) = session(&server, &d);
+    let properties: serde_json::Map<String, Value> = (0..501).map(|n| (format!("f{n:03}"), json!(n))).collect();
+    let feature = json!({"type": "Feature", "properties": properties, "geometry": {"type": "Point", "coordinates": [1, 1]}});
+    add_layer(&mut s, &d, "wide", &json!({"type": "FeatureCollection", "features": [feature]}).to_string());
+    let map = s.map_mut();
+    map.name = "Survey".into();
+    map.bookmarks.push(rustgis_map::Bookmark::new("b".repeat(121), map.camera));
+    for l in &mut map.layers {
+        for (i, f) in l.dataset.fields.iter_mut().enumerate() {
+            f.alias = Some(if l.name == "wide" { format!("Field {i}") } else { "x".repeat(501) });
+        }
+    }
+    s.run("share.analyzeGeoLens", &json!({"connection": c, "target": "webMap"})).unwrap();
+    s.run("project.save", &json!({"path": d.0.join("m.rgis")})).unwrap();
+
+    // Refusal at the joint apply, then at the map-only retry.
+    for refused in [Some("Survey"), Some("pontos"), Some("wide"), None] {
+        {
+            let mut be = server.behaviour.lock().unwrap();
+            be.refuse_title = refused;
+            be.fail = refused.is_none().then_some(("maps", 409));
+        }
+        let mark = s.notice_mark();
+        let count = |s: &Session| s.losses_given().iter().find(|(c, _)| *c == LossCode::DroppedOverLimit).unwrap().1;
+        let before = count(&s);
+        let error = publish_map(&mut s, &c, json!({})).unwrap_err();
+        assert!(error.contains("The datasets were sent and the map wasn't"), "{error}");
+        assert_eq!(count(&s), before + 1, "{refused:?}");
+        let losses: Vec<_> = s.notices_since(mark).iter().filter(|n| n.loss().is_some()).collect();
+        assert_eq!(losses.len(), 1, "{refused:?}: {losses:?}");
+        let text = &losses[0].text;
+        assert_eq!(text.contains("wide: 1 field alias(es) aren't published"), refused != Some("wide"), "{text}");
+        assert_eq!(text.contains("pontos: "), refused != Some("pontos"), "{text}");
+        assert!(!text.contains("bookmark"), "{text}");
+        s.run("project.save", &json!({})).unwrap();
+    }
+}
+
 /// The project's name goes along as the manifest's catalog title.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
