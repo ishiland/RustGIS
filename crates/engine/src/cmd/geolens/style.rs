@@ -26,6 +26,8 @@ const SHOWN: usize = 3;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum LossKind {
     SymbolStyle,
+    /// GeoLens groups cuts with styling, but RustGIS lets a caller allow each loss separately.
+    OverLimit,
     RuleStyle,
     LabelStyle,
     ScaleRangeClamped,
@@ -41,8 +43,9 @@ pub(super) enum LossKind {
 
 impl LossKind {
     #[cfg(test)]
-    pub const ALL: [LossKind; 12] = [
+    pub const ALL: [LossKind; 13] = [
         LossKind::SymbolStyle,
+        LossKind::OverLimit,
         LossKind::RuleStyle,
         LossKind::LabelStyle,
         LossKind::ScaleRangeClamped,
@@ -58,7 +61,7 @@ impl LossKind {
 
     pub fn name(self) -> &'static str {
         match self {
-            LossKind::SymbolStyle => "symbol_style",
+            LossKind::SymbolStyle | LossKind::OverLimit => "symbol_style",
             LossKind::RuleStyle => "rule_style",
             LossKind::LabelStyle => "label_style",
             LossKind::ScaleRangeClamped => "scale_range_clamped",

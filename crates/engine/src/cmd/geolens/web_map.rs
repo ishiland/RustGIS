@@ -448,14 +448,14 @@ fn too_many(m: &rustgis_map::Map, shows: &[(u32, Shows)]) -> Option<String> {
     (n > MAX_DATASETS).then(|| format!("{} has {n} layers to upload, more than the {MAX_DATASETS} a publish takes", m.name))
 }
 
-/// The loss code each shared loss kind is said with: a layer or basemap left out, else a part of
-/// its styling drawn otherwise. A layer read from the server is published, as it is there.
+/// The code RustGIS reports for each loss. A layer read from the server is published as it is there.
 fn code_of(kind: LossKind) -> Option<LossCode> {
     match kind {
         LossKind::ExternalLayer | LossKind::UnsupportedLayer | LossKind::LocalRaster | LossKind::Basemap | LossKind::NoFeatures => {
             Some(LossCode::DroppedLayer)
         }
         LossKind::ServerDataset => None,
+        LossKind::OverLimit => Some(LossCode::DroppedOverLimit),
         LossKind::SymbolStyle
         | LossKind::RuleStyle
         | LossKind::LabelStyle
@@ -474,7 +474,7 @@ fn map_dates(m: &rustgis_map::Map, shows: &dyn Fn(&rustgis_map::Layer) -> Shows)
 /// The loss items as notes, one per loss code with how many items it has.
 fn loss_notes(map: &str, loss: &[Loss]) -> Vec<Note> {
     let mut notes = Vec::new();
-    for code in [Some(LossCode::DroppedLayer), Some(LossCode::ApproximatedStyle), None] {
+    for code in [Some(LossCode::DroppedLayer), Some(LossCode::DroppedOverLimit), Some(LossCode::ApproximatedStyle), None] {
         let items: Vec<String> = loss
             .iter()
             .filter(|l| code_of(l.kind) == code)
@@ -491,6 +491,7 @@ fn loss_notes(map: &str, loss: &[Loss]) -> Vec<Note> {
         }
         let what = match code {
             Some(LossCode::DroppedLayer) => "leaves out",
+            Some(LossCode::DroppedOverLimit) => "cuts or leaves out",
             Some(_) => "draws differently",
             None => "shows as the server has them",
         };
@@ -1959,6 +1960,22 @@ mod tests {
         assert!(find("crew").unwrap_err().contains("no group 'crew'"));
         assert_eq!(known_groups(&["Crew".into(), "1A".into()], &known).unwrap().len(), 1);
         assert!(known_groups(&["x".into()], &[]).unwrap_err().contains("it can share with no group"));
+    }
+
+    #[test]
+    fn a_bookmark_without_an_extent_is_separate_from_map_limits() {
+        let mut p = crate::Project::new("t");
+        let m = p.map_mut();
+        m.name = "m".repeat(256);
+        let at = |x| rustgis_map::Bookmark::new("b".repeat(121), rustgis_map::Camera::new(rustgis_geom::Coord::new(x, 0.0), 10.0));
+        m.bookmarks = vec![at(0.0); 101];
+        m.bookmarks.push(at(f64::NAN));
+        let plan = map::plan(m, "k", &|_| Shows::Hidden, &[]).unwrap();
+        let notes = loss_notes(&m.name, &plan.loss);
+        let limits: Vec<_> = notes.iter().filter(|n| n.loss == Some(LossCode::DroppedOverLimit)).collect();
+        assert_eq!(limits.len(), 1);
+        assert!(limits[0].contains("takes 100") && limits[0].contains("cut to 120") && limits[0].contains("cut to 255"));
+        assert!(notes.iter().any(|n| n.loss == Some(LossCode::ApproximatedStyle) && n.contains("no extent")));
     }
 
     #[test]

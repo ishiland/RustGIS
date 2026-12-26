@@ -270,21 +270,21 @@ pub(super) fn plan(m: &Map, map_key: &str, shows: &dyn Fn(&Layer) -> Shows, base
     let unplaced = m.bookmarks.len() - marks.len();
     let past = marks.len().saturating_sub(MAX_BOOKMARKS);
     marks.truncate(MAX_BOOKMARKS);
-    for (left, why) in [
-        (unplaced, "what they show has no extent in longitude and latitude".to_string()),
-        (past, format!("GeoLens takes {MAX_BOOKMARKS} for a map")),
+    for (left, kind, why) in [
+        (unplaced, LossKind::SymbolStyle, "what they show has no extent in longitude and latitude".to_string()),
+        (past, LossKind::OverLimit, format!("GeoLens takes {MAX_BOOKMARKS} for a map")),
     ] {
         if left > 0 {
-            loss.push(map_loss("bookmarks", LossKind::SymbolStyle, format!("{left} bookmark(s) aren't published: {why}")));
+            loss.push(map_loss("bookmarks", kind, format!("{left} bookmark(s) aren't published: {why}")));
         }
     }
     let cut = marks.iter().filter(|(_, cut)| *cut).count();
     if cut > 0 {
         let what = format!("the names of {cut} bookmark(s) are cut to {MAX_BOOKMARK_NAME} characters, the most GeoLens takes");
-        loss.push(map_loss("bookmarks", LossKind::SymbolStyle, what));
+        loss.push(map_loss("bookmarks", LossKind::OverLimit, what));
     }
     if is_cut(&m.name, MAX_NAME) {
-        loss.push(map_loss("name", LossKind::SymbolStyle, format!("its name is {CUT_NAME}")));
+        loss.push(map_loss("name", LossKind::OverLimit, format!("its name is {CUT_NAME}")));
     }
     if !marks.is_empty() {
         entry["bookmarks"] = marks.into_iter().map(|(mark, _)| mark).collect();
@@ -348,7 +348,7 @@ fn layer_entry(
         Shows::Upload(k) => {
             let (attributes, left) = super::desktop::titles(&l.dataset.fields);
             for left in left {
-                losses.add("fields", LossKind::SymbolStyle, left);
+                losses.add("fields", LossKind::OverLimit, left);
             }
             uploads.push(Upload { key: k.clone(), title: clip(&l.name, MAX_TITLE, "Layer"), raster, attributes });
             json!({"dataset_key": k})
@@ -403,11 +403,11 @@ fn layer_entry(
     }
     style::shows_at_no_zoom(st.min_zoom, st.max_zoom, ("zoom", LossKind::ScaleRangeClamped), "it shows", &mut losses);
     if is_cut(&l.name, MAX_NAME) {
-        losses.add("name", LossKind::SymbolStyle, format!("its name is {CUT_NAME}"));
+        losses.add("name", LossKind::OverLimit, format!("its name is {CUT_NAME}"));
     }
     if let Some(top) = groups.last() {
         if is_cut(&top.name, MAX_NAME) {
-            losses.add("group", LossKind::SymbolStyle, format!("its group's name is {CUT_NAME}"));
+            losses.add("group", LossKind::OverLimit, format!("its group's name is {CUT_NAME}"));
         }
         if groups.len() > 1 {
             losses.add(
@@ -466,6 +466,7 @@ pub(super) fn analyze_messages(plan: &MapPlan, layouts: usize, takes_tif: bool, 
                 LossKind::NoFeatures => ("A031", "warning"),
                 LossKind::ServerDataset => ("A034", "info"),
                 LossKind::SymbolStyle
+                | LossKind::OverLimit
                 | LossKind::RuleStyle
                 | LossKind::LabelStyle
                 | LossKind::RasterStyle

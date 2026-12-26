@@ -4418,6 +4418,21 @@ fn geolens_publish_sends_field_aliases_and_says_how_many_it_leaves_out() {
     let sent = &server.applied()[0]["datasets"][0]["attributes"];
     assert!(sent.as_array().unwrap().iter().all(|a| a["title"] == "x".repeat(500)), "{sent}");
 
+    // The same two cuts in a map are one loss notice, separate from any changes of style.
+    for command in ["share.analyzeGeoLens", "share.publishGeoLens"] {
+        let mark = s.notice_mark();
+        let result = s.run(command, &json!({"connection": c, "target": "webMap"})).unwrap();
+        let said = s.notices_since(mark);
+        let aliases: Vec<_> = said.iter().filter(|n| n.text.contains("field alias")).collect();
+        assert_eq!(aliases.len(), 1, "{command}: {aliases:?}");
+        assert_eq!(aliases[0].loss(), Some(rustgis_data::loss::LossCode::DroppedOverLimit), "{command}");
+        assert!(aliases[0].text.contains(left) && aliases[0].text.contains(cut), "{aliases:?}");
+        let fields: Vec<_> = result["loss"].as_array().unwrap().iter().filter(|l| l["path"] == "layers[wide].fields").collect();
+        assert_eq!(fields.len(), 2);
+        assert!(fields.iter().all(|l| l["kind"] == "symbol_style"));
+        s.run("project.save", &json!({})).unwrap();
+    }
+
     // The layer's name is the dataset's title.
     for (n, cut) in [(500, false), (501, true)] {
         let name = "n".repeat(n);
