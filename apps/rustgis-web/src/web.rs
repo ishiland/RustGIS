@@ -731,7 +731,6 @@ async fn fetch_reached(
             || async {
                 let window = web_sys::window().ok_or("no window")?;
                 let gives_up = cache::gives_up_when_stalled(url, ceiling);
-                let login_test = cache::is_login_test(url);
                 // A data download carries its caller's budget (at most MAX_DOWNLOAD); other fetches use 64 MB.
                 let (url, limit) = cache::split_download_limit(url);
                 let max = limit.map(|n| n as u64).unwrap_or(64 << 20);
@@ -798,7 +797,7 @@ async fn fetch_reached(
                 };
                 let init = web_sys::RequestInit::new();
                 // A cached success can belong to an earlier login at this same address.
-                if login_test {
+                if login.is_some() {
                     init.set_cache(web_sys::RequestCache::NoStore);
                 }
                 // A tile, document or picture that stalls is given up (see `STALL_MS`), and so is a

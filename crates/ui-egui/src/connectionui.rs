@@ -121,7 +121,7 @@ struct Passed {
 }
 
 /// Authority and form identity for one off-frame Test. Dropping the pending Test revokes its
-/// temporary login, including when a late download still owns the detached result slot.
+/// temporary login even if a request is still in flight.
 pub struct TestContext {
     opened: u64,
     /// The connection's [`login_changes`] as the Test started.
@@ -1138,10 +1138,10 @@ pub fn start_test(app: &mut RustGisApp) {
         _login: login,
     };
     let slot: Slot<Result<TestAnswer, String>> = Slot::default();
-    if let Ok(sample) = serde_json::from_value::<Sample>(v["tile"].clone()) {
-        let land = std::sync::Arc::downgrade(&slot);
-        let watch = land.clone();
-        cache::with_still(std::sync::Arc::new(move || watch.strong_count() != 0), || {
+    let land = std::sync::Arc::downgrade(&slot);
+    let watch = land.clone();
+    cache::with_still(std::sync::Arc::new(move || watch.strong_count() != 0), || {
+        if let Ok(sample) = serde_json::from_value::<Sample>(v["tile"].clone()) {
             cache::fetch_tile_sample(
                 &url,
                 Box::new(move |r| {
@@ -1152,25 +1152,26 @@ pub fn start_test(app: &mut RustGisApp) {
                     }
                 }),
             );
-        });
-    } else {
-        let land = slot.clone();
-        let asked = url.clone();
-        cache::download_test_document(
-            &url,
-            None,
-            Box::new(move |r| {
-                let r = r.map_err(|failure| failure.coded_text()).map(|fetched| {
-                    // What a document read from the internet links to is asked for only there.
-                    if fetched.origin.reach() == Reach::Public {
-                        cache::restrict_to_public(&asked);
+        } else {
+            let asked = url.clone();
+            cache::download_test_document(
+                &url,
+                None,
+                Box::new(move |r| {
+                    if let Some(land) = land.upgrade() {
+                        let r = r.map_err(|failure| failure.coded_text()).map(|fetched| {
+                            // What a document read from the internet links to is asked for only there.
+                            if fetched.origin.reach() == Reach::Public {
+                                cache::restrict_to_public(&asked);
+                            }
+                            TestAnswer::Document(fetched.bytes, fetched.origin.url().to_string())
+                        });
+                        *land.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
                     }
-                    TestAnswer::Document(fetched.bytes, fetched.origin.url().to_string())
-                });
-                *land.lock().unwrap_or_else(|e| e.into_inner()) = Some(r);
-            }),
-        );
-    }
+                }),
+            );
+        }
+    });
     app.ui.connection.test = Some((q, slot, context));
     app.dialogs.info = Some(status.into());
 }
@@ -3180,8 +3181,8 @@ mod tests {
             let plain = logins::inner(&url).to_string();
             // Another test's late request may come through this fetcher.
             if plain.contains("landing-test.example") {
-                assert_eq!(fresh, login.is_some(), "only a login test must bypass the browser cache");
-                assert!(!cache::is_login_test(&url), "a regular read with this login keeps its cache policy");
+                assert_eq!(fresh, login.is_some(), "only a Test with a login carries the login test marker");
+                assert!(!cache::is_login_test(&url), "a regular read with this login has no test marker");
                 log.lock().unwrap().push((plain.clone(), sent.is_some()));
             }
             let right = [RIGHT.to_string(), logins::basic("reader", RIGHT)];
@@ -3332,14 +3333,14 @@ mod tests {
     }
 
     #[test]
-    fn closing_or_editing_the_form_ends_the_read_of_the_linked_list() {
+    fn closing_or_editing_the_form_ends_the_document_read() {
         let _turn = crate::fetching::turn();
-        for close in [true, false] {
+        for (linked, close) in [(false, true), (false, false), (true, true), (true, false)] {
             let held = std::sync::Arc::new(std::sync::Mutex::new(None));
             let hold = held.clone();
             cache::set_fetcher(move |url, done| {
-                if url.contains("/collections") {
-                    *hold.lock().unwrap() = Some((done, rustgis_engine::data::source::remote::current_still().unwrap()));
+                if url.contains("landing-test.example") && url.contains("/collections") == linked {
+                    *hold.lock().unwrap() = Some((done, cache::current_still().unwrap()));
                 } else {
                     done(Ok(br#"{"title":"Town","links":[{"rel":"data","type":"application/json","href":"/api/collections"}]}"#.to_vec()));
                 }

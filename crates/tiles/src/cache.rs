@@ -2488,10 +2488,16 @@ pub fn download_detailed_with_origin(url: &str, max: usize, done: DoneFetchedDet
     download_fetched_reaching(url, max, DOWNLOAD_TIMEOUT, &[], Reaching::Any, done);
 }
 
-/// Tests a connection's document with optional tighter byte and native time limits for a linked list.
+/// Tests a connection's first document with a one-minute native timeout and the usual byte limit.
+/// A linked document can set its own limits.
 pub fn download_test_document(url: &str, limits: Option<(usize, Duration)>, done: DoneFetchedDetailed) {
-    let (max, timeout) = limits.unwrap_or((MAX_DOWNLOAD, DOWNLOAD_TIMEOUT));
-    download_marked_reaching(url, format!("{DOCUMENT_TEST}{max}:{url}"), timeout, &[], Reaching::Any, done);
+    let (marked, timeout) = test_document_request(url, limits);
+    download_marked_reaching(url, marked, timeout, &[], Reaching::Any, done);
+}
+
+fn test_document_request(url: &str, limits: Option<(usize, Duration)>) -> (String, Duration) {
+    let (max, timeout) = limits.unwrap_or((MAX_DOWNLOAD, Duration::from_secs(60)));
+    (format!("{DOCUMENT_TEST}{max}:{url}"), timeout)
 }
 
 /// Like [`download_within`], preserving the final post-redirect [`crate::address::Origin`] and
@@ -7836,6 +7842,18 @@ Connection: close
             let base = serve(vec![redirect(&to), REFUSED.into()]);
             let failure = native::get_detailed_omitting(&native::agent(), &format!("{base}/start"), &[]).unwrap_err();
             assert_eq!((failure.status(), failure.elsewhere), (Some(401), elsewhere), "{to}");
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_connection_test_document_has_a_one_minute_default() {
+        let url = "https://example.org/api";
+        let linked = (1024, Duration::from_secs(10));
+        for (limits, (bytes, wait)) in [(None, (MAX_DOWNLOAD, Duration::from_secs(60))), (Some(linked), linked)] {
+            let (marked, timeout) = test_document_request(url, limits);
+            assert_eq!(split_download_limit(&marked), (url, Some(bytes)));
+            assert_eq!(native::download_agent(timeout).config().timeouts().global, Some(wait));
         }
     }
 
