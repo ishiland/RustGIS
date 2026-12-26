@@ -1073,7 +1073,7 @@ mod desktop {
     /// The warning codes `accept` lists.
     pub(super) fn accepted(p: &Value) -> Result<Vec<String>, String> {
         let Some(v) = p.get("accept").filter(|v| !v.is_null()) else { return Ok(Vec::new()) };
-        let list = v.as_array().ok_or("accept must be a list of warning codes, such as [\"A053\"]")?;
+        let list = v.as_array().ok_or("accept must be a list of warning codes such as \"A053\"")?;
         if list.len() > MAX_ACCEPT {
             return Err(format!("accept lists at most {MAX_ACCEPT} codes"));
         }
@@ -1155,7 +1155,8 @@ mod desktop {
     }
 
     /// How a publish stopped at warnings with the codes `warned` goes ahead: with those and the ones
-    /// it already accepted in `accept`, as each publish accepts only what it lists.
+    /// it already accepted in `accept`, as each publish accepts only what it lists. No brackets: the
+    /// Messages pane and the log cut a message at a JSON list.
     pub(super) fn to_go_ahead<'a>(accept: &'a [String], mut warned: impl Iterator<Item = &'a String> + Clone) -> String {
         let codes: std::collections::BTreeSet<&String> = accept.iter().chain(warned.clone()).collect();
         if warned.any(|c| !acceptable(c)) {
@@ -1164,7 +1165,7 @@ mod desktop {
             format!("A publish can accept at most {MAX_ACCEPT} different warning codes: change what the warnings name and publish again")
         } else {
             let codes: Vec<String> = codes.iter().map(|c| format!("\"{c}\"")).collect();
-            format!("Publish again with \"accept\": [{}] to go ahead", codes.join(", "))
+            format!("Publish again with \"accept\" listing {} to go ahead", codes.join(", "))
         }
     }
 

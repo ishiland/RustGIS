@@ -558,8 +558,8 @@ const STOP_TAIL: &str =
     ", or publish it as new (share.analyzeGeoLens with \"asNew\": true, then share.publishGeoLens with the \"item\" it answers)";
 const UNCODED: &str = ". A warning without a code such as A053 can't be accepted: change what it names and publish again";
 const TOO_MANY: &str = ". A publish can accept at most 64 different warning codes: change what the warnings name and publish again";
-const ACCEPT_HEAD: &str = ". Publish again with \"accept\": [";
-const ACCEPT_TAIL: &str = "] to go ahead";
+const ACCEPT_HEAD: &str = ". Publish again with \"accept\" listing ";
+const ACCEPT_TAIL: &str = " to go ahead";
 
 /// A publish stopped at the server's warnings: what they say, and the codes to accept. The codes
 /// come only from the engine's own closing sentence, the last thing in the message, so nothing the

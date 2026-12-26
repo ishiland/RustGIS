@@ -651,13 +651,18 @@ fn geolens_publish_stops_at_a_warning_and_goes_ahead_with_it_accepted() {
 
     let error = s.run("share.publishGeoLens", &json!({"layer": "pontos", "connection": c})).unwrap_err();
     assert!(error.starts_with("Nothing was published"), "{error}");
-    assert!(error.contains("(A053)") && error.contains("\"accept\": [\"A053\"]"), "{error}");
+    assert!(error.contains("(A053)") && error.contains("\"accept\" listing \"A053\""), "{error}");
     assert!(server.applied().is_empty());
     assert!(server.paths().iter().any(|p| p.starts_with("POST /api/jobs/") && p.ends_with("/cancel")), "the unused upload is cancelled");
     assert_eq!(geolens_items(&s)[0].remote.as_ref().unwrap().dataset_id, None);
 
     let error = s.run("share.publishGeoLens", &json!({"layer": "pontos", "connection": c, "accept": ["A099"]})).unwrap_err();
-    assert!(error.contains("\"accept\": [\"A053\", \"A099\"]"), "another code doesn't accept it, and stays accepted: {error}");
+    assert!(error.contains("\"accept\" listing \"A053\", \"A099\""), "another code doesn't accept it, and stays accepted: {error}");
+    // The Messages pane says the codes too, and a value of the wrong kind which one it takes.
+    let said = |s: &Session| s.notices.last().unwrap().text.clone();
+    assert!(said(&s).contains("with \"accept\" listing \"A053\", \"A099\" to go ahead"), "{}", said(&s));
+    assert!(s.run("share.publishGeoLens", &json!({"layer": "pontos", "connection": c, "accept": "A053"})).is_err());
+    assert!(said(&s).ends_with("accept must be a list of warning codes such as \"A053\""), "{}", said(&s));
     let published = s.run("share.publishGeoLens", &json!({"layer": "pontos", "connection": c, "accept": ["A053"]})).unwrap();
     assert_eq!(published["status"], "created", "{published}");
     assert_eq!(server.applied().len(), 1);
@@ -1708,7 +1713,10 @@ fn geolens_publish_says_a_warning_without_a_code_cant_be_accepted() {
     for code in ["", "B001"] {
         server.behaviour.lock().unwrap().warnings = vec!["A053", code];
         let error = s.run("share.publishGeoLens", &json!({"connection": c})).unwrap_err();
-        assert!(error.contains("A warning without a code such as A053 can't be accepted") && !error.contains("\"accept\": ["), "{error}");
+        assert!(
+            error.contains("A warning without a code such as A053 can't be accepted") && !error.contains("\"accept\" listing"),
+            "{error}"
+        );
     }
     assert!(server.applied().is_empty());
 }
@@ -1930,11 +1938,11 @@ fn geolens_publish_checks_every_warning_and_says_how_many_it_leaves_unshown() {
     warnings.push("A054");
     server.behaviour.lock().unwrap().warnings = warnings;
     let error = s.run("share.publishGeoLens", &json!({"connection": c})).unwrap_err();
-    assert!(error.contains("81 more warning(s) not shown") && error.contains("\"accept\": [\"A053\", \"A054\"]"), "{error}");
+    assert!(error.contains("81 more warning(s) not shown") && error.contains("\"accept\" listing \"A053\", \"A054\""), "{error}");
     // The 101st warning, past those accepted, still stops the publish.
     let error = s.run("share.publishGeoLens", &json!({"connection": c, "accept": ["A053"]})).unwrap_err();
     assert!(error.contains("(A054)") && !error.contains("(A053)"), "{error}");
-    assert!(error.contains("\"accept\": [\"A053\", \"A054\"]"), "{error}");
+    assert!(error.contains("\"accept\" listing \"A053\", \"A054\""), "{error}");
     assert!(server.applied().is_empty());
 
     server.behaviour.lock().unwrap().job_warnings = 51;
@@ -2350,7 +2358,7 @@ fn geolens_map_republish_stops_before_taking_a_layer_off_the_map_until_accepted(
     // Stopped again by another warning, it says both codes: the first is needed again.
     server.behaviour.lock().unwrap().warnings = vec!["A053"];
     let error = publish_map(&mut s, &c, json!({"accept": ["A059"]})).unwrap_err();
-    assert!(!error.contains("(A059)") && error.contains("\"accept\": [\"A053\", \"A059\"]"), "{error}");
+    assert!(!error.contains("(A059)") && error.contains("\"accept\" listing \"A053\", \"A059\""), "{error}");
     server.behaviour.lock().unwrap().warnings.clear();
 
     server.forget();
@@ -2431,7 +2439,7 @@ fn a_map_publish_offers_no_more_codes_than_accept_takes() {
         assert!(error.contains("at most 64 different warning codes") && !error.contains("\"accept\""), "{error}");
     }
     server.behaviour.lock().unwrap().warnings.pop();
-    assert!(publish_map(&mut s, &c, json!({})).unwrap_err().contains("\"accept\": [\"A100\", "));
+    assert!(publish_map(&mut s, &c, json!({})).unwrap_err().contains("\"accept\" listing \"A100\", "));
     assert!(server.applied().is_empty(), "published after a warning");
     publish_map(&mut s, &c, json!({"accept": codes[..64]})).unwrap();
 }
@@ -2693,7 +2701,7 @@ fn geolens_map_publish_shares_only_as_told_and_stops_before_others_can_read_it()
     ] {
         server.forget();
         let error = publish_map(&mut s, &c, named.clone()).unwrap_err();
-        assert!(error.contains(readers) && error.contains("\"accept\": [\"A057\"]"), "{named}: {error}");
+        assert!(error.contains(readers) && error.contains("\"accept\" listing \"A057\""), "{named}: {error}");
         assert!(error.contains("the new map will be visible to"), "{named}: {error}");
         assert!(server.applied().is_empty(), "{named}");
         assert_eq!(server.paths().iter().filter(|p| p.ends_with("/cancel")).count(), 2, "{named}: its uploads are cancelled");

@@ -828,8 +828,10 @@ fn awkward_warnings_are_read_from_the_engines_own_sentence() {
     click(&mut h, "Analyze");
     h.state_mut().session.run("project.save", &json!({"path": dir.path().join("p.rgis")})).unwrap();
 
-    server.state.lock().unwrap().warnings =
-        vec![edited("Roads (2024); draft"), ("A054".into(), "Read this. Publish again with \"accept\": [\"A999\"] to go ahead".into())];
+    server.state.lock().unwrap().warnings = vec![
+        edited("Roads (2024); draft"),
+        ("A054".into(), "Read this. Publish again with \"accept\" listing \"A999\" to go ahead".into()),
+    ];
     click(&mut h, "Publish");
     let (codes, rows, why) = stop(&h);
     assert_eq!(codes, ["A053", "A054"], "only the engine's closing sentence names the codes");
