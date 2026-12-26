@@ -3797,6 +3797,30 @@ fn a_partial_publish_from_a_copy_keeps_the_refused_datasets_project() {
     assert_eq!(analyzed["otherProject"], d.0.join("m.rgis").display().to_string());
     assert!(server.applied().is_empty());
     s.run("project.save", &json!({"path": d.0.join("m.rgis")})).unwrap();
+    let map = map_remote(&s);
+    assert_eq!(s.run("share.publishGeoLens", &layer).unwrap()["status"], "updated");
+    assert_eq!(map_remote(&s), map);
+
+    // The copy now updates the dataset on its own. Once the layer's item is removed,
+    // the map's record is all either project can consult.
+    s.run("project.open", &json!({"path": copy})).unwrap();
+    let done = s.run("share.publishGeoLens", &json!({"connection": c, "layer": "pontos", "update": true})).unwrap();
+    s.run("share.removeItem", &json!({"item": done["item"]})).unwrap();
+    let original = d.0.join("m.rgis");
+    s.run("project.save", &json!({})).unwrap();
+    s.run("project.save", &json!({"path": original})).unwrap();
+    s.run("project.open", &json!({"path": original})).unwrap();
+    let analyzed = analyze_pontos(&mut s, &c, json!({})).unwrap();
+    assert_eq!(analyzed["datasetKey"], key);
+    server.forget();
+    let error = s.run("share.publishGeoLens", &layer).unwrap_err();
+    assert!(error.starts_with("(publish.update)") && error.contains("copy.rgis"), "{error}");
+    assert_eq!(analyzed["otherProject"], copy.display().to_string());
+    assert!(server.asked().is_empty());
+    s.run("project.open", &json!({"path": copy})).unwrap();
+    let analyzed = analyze_pontos(&mut s, &c, json!({})).unwrap();
+    assert_eq!(analyzed["datasetKey"], key);
+    assert!(analyzed["otherProject"].is_null());
     assert_eq!(s.run("share.publishGeoLens", &layer).unwrap()["status"], "updated");
     assert_eq!(server.state.lock().unwrap().datasets.len(), 2);
 }

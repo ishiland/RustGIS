@@ -973,6 +973,24 @@ fn a_graduated_style_checks_for_cancel_while_scanning_empty_values() {
 }
 
 #[test]
+fn equal_intervals_keep_the_colour_of_a_value_just_above_a_computed_bound() {
+    let mut parcels: Value = serde_json::from_str(POLYGONS).unwrap();
+    for (row, value) in [0.1, 0.8, 1.5].into_iter().enumerate() {
+        parcels["features"][row]["properties"]["pop"] = json!(value);
+    }
+    let (mut m, id) = map_with(&parcels.to_string(), "parcels");
+    let l = m.layer_mut(id).unwrap();
+    l.renderer =
+        Renderer::graduated(&l.dataset, &[], "pop", 2, ClassMethod::EqualInterval, Ramp::Greys, sym("fee5d9", "ffffff", 0.5, 0.0)).unwrap();
+    let colour = |row| l.renderer.symbol_for(&l.dataset, row).fill;
+    assert_ne!(colour(0), colour(1));
+    assert_eq!(colour(1), colour(2));
+    let st = styled(l).0;
+    assert_eq!(st.style_config.unwrap()["breaks"], json!([0.8]));
+    assert_eq!(st.paint["fill-color"][3][3], json!(0.8));
+}
+
+#[test]
 fn graduated_bounds_are_written_at_the_precision_of_the_fields_values() {
     let (mut m, id) = map_with(POLYGONS, "parcels");
     let l = m.layer_mut(id).unwrap();

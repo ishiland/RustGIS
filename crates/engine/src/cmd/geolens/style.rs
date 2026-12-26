@@ -687,9 +687,12 @@ fn unique(
 fn above(upper: f64, decimals: Option<i32>) -> f64 {
     let Some(d) = decimals else { return upper.next_up() };
     let scale = 10f64.powi(d);
-    let x = upper * scale;
-    let units = if (x - x.round()).abs() < 1e-6 { x.round() } else { x.floor() };
-    // Both operands are exact, so the quotient is the double nearest the decimal bound.
+    let units = (upper * scale).round();
+    // A computed bound can fall just short of a field value even when scaling rounds it up.
+    let nearest = units / scale;
+    if nearest > upper && nearest.is_finite() {
+        return nearest;
+    }
     let next = (units + 1.0) / scale;
     if next > upper { next } else { upper.next_up() }
 }

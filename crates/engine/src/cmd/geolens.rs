@@ -1066,6 +1066,21 @@ mod desktop {
     pub(super) fn mark_sent<'a>(s: &'a mut Session, id: u32, key: &str, project: &str, connection: &str) -> Option<&'a mut SharedItem> {
         let at = s.project.shared.iter().position(|i| i.id == id && i.remote.as_ref().is_some_and(|r| r.dataset_key == key))?;
         s.mark_unsaved();
+        // If the layer's item is removed, its maps still supply the dataset key and publisher.
+        let source = s.project.shared.get(at)?;
+        if source.kind == KIND
+            && let Some(remote) = &source.remote
+        {
+            let server = remote.server.clone();
+            let items = s.project.shared.iter_mut().chain(&mut s.project.removed_shared);
+            for map in items.filter(|i| i.kind == super::MAP_KIND).filter_map(|i| i.remote.as_mut()) {
+                if same_server(&map.server, &server) {
+                    for d in map.datasets.iter_mut().filter(|d| d.sent && d.key == key) {
+                        d.project = if map.project == project { String::new() } else { project.to_string() };
+                    }
+                }
+            }
+        }
         let item = s.project.shared.get_mut(at)?;
         if let Some(r) = item.remote.as_mut() {
             // A partial publish from a copy can leave some datasets with their previous publisher.
