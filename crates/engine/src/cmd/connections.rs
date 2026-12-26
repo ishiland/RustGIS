@@ -1367,6 +1367,9 @@ fn test_connection(s: &mut Session, p: &Value, c: Connection) -> CmdResult {
             o.remove("remember");
         }
         login(s, &c, &input)?;
+        if web::is_service(&c) && !c.id.is_empty() {
+            web::count_change(s, &c.id);
+        }
     }
     if c.kind == "s3" && !secrets {
         let keys_mode = c.options.get("credentials").is_some_and(|v| v == "keys");

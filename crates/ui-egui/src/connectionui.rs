@@ -1191,15 +1191,15 @@ fn test_linked(app: &mut RustGisApp, next: &str, connected: String, context: Tes
 }
 
 /// Whether a linked document is a list an OGC API links to: collections, tile sets or one tile
-/// set, which has a `dataType` (OGC API Tiles requires it) and links to its tiles as `item`. A
-/// sign-in page or an error may come with status 200 too.
+/// set, which links to its tiles as `item` with a place for the tile matrix, as RustGIS needs to
+/// read them. A sign-in page or an error may come with status 200 too.
 fn is_list(bytes: &[u8]) -> bool {
     let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let item = |link: &Value| {
         link["rel"].as_str().is_some_and(|rel| rel == "item" || rel.ends_with("/item"))
-            && link["href"].as_str().is_some_and(|href| !href.trim().is_empty())
+            && link["href"].as_str().is_some_and(|href| href.contains("{tileMatrix}"))
     };
-    let tiles = |v: &Value| v["dataType"].is_string() && v["links"].as_array().is_some_and(|links| links.iter().any(item));
+    let tiles = |v: &Value| v["links"].as_array().is_some_and(|links| links.iter().any(item));
     serde_json::from_slice::<Value>(bytes).is_ok_and(|v| v["collections"].is_array() || v["tilesets"].is_array() || tiles(&v))
 }
 
@@ -3255,7 +3255,7 @@ mod tests {
             (Ok("\u{feff}{\"collections\":[]}"), own, None),
             (Ok(r#"{"tilesets":[]}"#), own, None),
             (Ok(r#"{"error":"login required","links":[]}"#), own, Some("something other than its list of layers")),
-            (Ok(r#"{"dataType":"map","links":[{"rel":"item","href":"/tiles/{tileMatrix}/{tileRow}/{tileCol}"}]}"#), own, None),
+            (Ok(r#"{"links":[{"rel":"item","href":"/tiles/{tileMatrix}/{tileRow}/{tileCol}"}]}"#), own, None),
             (
                 Ok(
                     r#"{"dataType":"vector","links":[{"rel":"http://www.opengis.net/def/rel/ogc/1.0/item","href":"/tiles/{tileMatrix}/{tileRow}/{tileCol}"}]}"#,
@@ -3264,15 +3264,14 @@ mod tests {
                 None,
             ),
             // An item that leads nowhere is no tile set.
-            (Ok(r#"{"dataType":"map","links":[{"rel":"item"}]}"#), own, Some("something other than its list of layers")),
-            (Ok(r#"{"dataType":"map","links":[{"rel":"item","href":" "}]}"#), own, Some("something other than its list of layers")),
-            // Nor is a document with an item that doesn't say what data its tiles hold.
+            (Ok(r#"{"links":[{"rel":"item"}]}"#), own, Some("something other than its list of layers")),
+            (Ok(r#"{"links":[{"rel":"item","href":" "}]}"#), own, Some("something other than its list of layers")),
+            // Nor is one without a place for the tile matrix.
             (
                 Ok(r#"{"error":"login required","links":[{"rel":"item","href":"/login"}]}"#),
                 own,
                 Some("something other than its list of layers"),
             ),
-            (Ok(r#"{"dataType":null,"links":[{"rel":"item","href":"/login"}]}"#), own, Some("something other than its list of layers")),
             (Err("larger than 8388608 bytes"), own, Some("is too long for this test to check")),
             (Err("999999999 bytes is too large"), own, Some("is too long for this test to check")),
             // A list at another origin is asked without the login, so its refusal isn't the login's.
@@ -3672,9 +3671,15 @@ mod tests {
         let _turn = crate::fetching::turn();
         landing_service(Ok(r#"{"collections":[]}"#), "/api/collections");
         // A login that failed changes nothing, so Save takes the tested one.
-        for (finished, script, member, kept) in
-            [(true, false, "apiKey", true), (false, false, "apiKey", true), (true, true, "apiKey", true), (true, false, "password", false)]
-        {
+        for (finished, script, command, member, kept) in [
+            (true, false, "connection.login", "apiKey", true),
+            (false, false, "connection.login", "apiKey", true),
+            (true, true, "connection.login", "apiKey", true),
+            (true, false, "connection.login", "password", false),
+            // It logs the connection in with a key it is given.
+            (true, false, "connection.test", "apiKey", true),
+            (true, true, "connection.test", "apiKey", true),
+        ] {
             let mut app = RustGisApp::with_sample();
             typed_form(&mut app, "ogcapi", "header", "RGSYNTH_first_login");
             save(&mut app).unwrap();
@@ -3685,19 +3690,19 @@ mod tests {
             if finished {
                 finish_test(&mut app);
             }
-            let params = json!({"id": c.id, member: "RGSYNTH_newer_login"});
-            let made = if script {
-                app.run("script.run", json!({"script": format!("connection.login {params}")}))
-            } else {
-                app.run("connection.login", params)
-            };
-            assert_eq!(made.is_ok(), kept, "{finished} {script} {member}");
+            let mut params = json!({"id": c.id, member: "RGSYNTH_newer_login"});
+            if command == "connection.test" {
+                params["probe"] = json!(true);
+            }
+            let made =
+                if script { app.run("script.run", json!({"script": format!("{command} {params}")})) } else { app.run(command, params) };
+            assert_eq!(made.is_ok(), kept, "{finished} {script} {command} {member}");
             if !finished {
                 finish_test(&mut app);
             }
-            assert_eq!(save(&mut app).is_err(), kept, "{finished} {script} {member}");
+            assert_eq!(save(&mut app).is_err(), kept, "{finished} {script} {command} {member}");
             let login = if kept { "RGSYNTH_newer_login" } else { RIGHT };
-            assert!(web::known_secret(&mut app.session, &c).unwrap().expose() == login, "{finished} {script} {member}");
+            assert!(web::known_secret(&mut app.session, &c).unwrap().expose() == login, "{finished} {script} {command} {member}");
         }
     }
 

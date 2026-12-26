@@ -652,9 +652,10 @@ pub fn logged_out(s: &Session, c: &Connection) -> bool {
     s.web_logins.logged_out.contains(&c.id)
 }
 
-/// How often the connection `id` was logged out this session, or logged in by a command that
-/// worked, whatever ran it: a login tested before the last time isn't to be used after it. A saved
-/// login read for the connection's layers doesn't count.
+/// How often the connection `id` was logged out this session, or logged in by `connection.login`,
+/// a generated token or `connection.test` with a key, whatever ran it: a login tested before the
+/// last time isn't to be used after it. A login that failed doesn't count, nor does a saved one
+/// opened for the connection's layers or for a test.
 pub fn login_changes(s: &Session, id: &str) -> u64 {
     s.web_logins.login_changes.get(id).copied().unwrap_or_default()
 }
