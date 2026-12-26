@@ -782,8 +782,8 @@ A layer or a basemap was left out of a map published to a server, because the se
 
 **Where you see it:** publishing a map to GeoLens (`share.analyzeGeoLens` and
 `share.publishGeoLens` with `"target": "webMap"`) when it has a graphics layer, a raster whose data
-can't be read, a web tile layer, a layer with no features, or a basemap the server doesn't offer. The notice names each
-one.
+can't be read, a web tile layer, a layer with no features, or a basemap the server doesn't offer. The notice
+names up to ten omitted parts. The command result's `loss` field lists them all.
 
 **What to do:** Publish the layer's data on its own, add the tiles to the map on the server, or pick a basemap the server offers there.
 
