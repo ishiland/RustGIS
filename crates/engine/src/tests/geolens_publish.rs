@@ -4478,6 +4478,34 @@ fn an_item_published_and_then_removed_comes_back_as_published() {
     }
 }
 
+/// Its removal and the step after it undone, the item is published, and a script that takes both
+/// steps again fails.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn an_item_comes_back_as_published_after_a_script_that_redid_its_removal_failed() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    for redos in [1, 2] {
+        let server = GeoLens::new();
+        let d = dir(&format!("map-item-redone-{redos}"));
+        let (mut s, c) = map_session(&server, &d);
+        let id = map_items(&s)[0].id;
+        s.run("share.removeItem", &json!({"item": id})).unwrap();
+        s.run("map.new", &json!({"name": "Later"})).unwrap();
+        for _ in 0..2 {
+            s.run("edit.undo", &Value::Null).unwrap();
+        }
+        publish_map(&mut s, &c, json!({})).unwrap();
+        let published = map_items(&s);
+        assert!(published[0].published());
+        let script = format!("{}layer.remove {{\"layer\":\"nope\"}}", "edit.redo {}\n".repeat(redos));
+        let error = s.run("script.run", &json!({"script": script})).unwrap_err();
+        assert!(error.contains("nope"), "{error}");
+        assert_eq!(map_items(&s), published, "{redos}");
+        s.run("project.save", &json!({})).unwrap();
+        assert_eq!(publish_map(&mut s, &c, json!({})).unwrap()["status"], "updated", "{redos}");
+    }
+}
+
 /// The project's tables are on no map, so Analyze and the answer say they stay behind; the notes
 /// GeoLens keeps with the map don't name them.
 #[cfg(not(target_arch = "wasm32"))]
