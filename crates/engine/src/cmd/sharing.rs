@@ -160,10 +160,11 @@ pub struct MapDataset {
     pub shown: bool,
 }
 
-/// Error returned when the project already holds `MAX_ITEMS` shared items and all are remote.
+/// Error returned when the project already holds `MAX_ITEMS` shared items and all are remote. An
+/// analyzed one counts: a stopped publish may have sent its key.
 fn shared_room_error() -> String {
     format!(
-        "the project already lists {MAX_ITEMS} shared items, all of them published to a server; the key of each is what its next publish updates by, so none is removed for this one: take one out with share.removeItem"
+        "the project already lists {MAX_ITEMS} shared items, each published to a server or analyzed for one; the key of each is what its next publish updates by, so none is removed for this one: take one out with share.removeItem. share.jobs lists them all with their ids, also those not published yet (\"published\": false), which the Shared Items pane doesn't show"
     )
 }
 

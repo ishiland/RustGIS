@@ -812,7 +812,7 @@ fn geolens_items_are_kept_when_shared_files_make_room() {
     s.project.shared = (1..=MAX_ITEMS as u32).map(|i| item(i, true)).collect();
     let mark = s.notices.len();
     let error = make_room(&mut s).unwrap_err();
-    assert!(error.contains("all of them published to a server"), "{error}");
+    assert!(error.contains("each published to a server or analyzed for one"), "{error}");
     assert_eq!(s.project.shared.len(), MAX_ITEMS);
     assert_eq!(s.notices.len(), mark, "nothing taken off, nothing said");
 
@@ -836,6 +836,30 @@ fn geolens_items_are_kept_when_shared_files_make_room() {
     assert_eq!(opened.shared.len(), MAX_ITEMS + 2);
     s.project.shared = opened.shared;
     assert!(make_room(&mut s).unwrap_err().contains("share.removeItem"));
+}
+
+/// The refusal at the limit says where an item that was only analyzed is found, as the pane doesn't
+/// show it, and `share.jobs` gives the id that takes it out.
+#[test]
+fn an_analyzed_item_at_the_limit_stays_and_the_refusal_says_where_it_is() {
+    let mut s = Session::new(Project::default());
+    s.project.shared = (1..=MAX_ITEMS as u32).map(|i| item(i, true)).collect();
+    for i in s.project.shared.iter_mut().filter(|i| i.id != 7) {
+        i.remote.as_mut().unwrap().project = "p.rgis".into();
+    }
+    let error = make_room(&mut s).unwrap_err();
+    for said in ["analyzed for one", "share.jobs", "\"published\": false", "the Shared Items pane doesn't show", "share.removeItem"] {
+        assert!(error.contains(said), "{said}: {error}");
+    }
+    assert_eq!(s.project.shared.len(), MAX_ITEMS);
+
+    let jobs = s.run("share.jobs", &json!({})).unwrap();
+    let analyzed: Vec<&Value> = jobs["items"].as_array().unwrap().iter().filter(|i| i["published"] == false).collect();
+    assert_eq!(analyzed.len(), 1);
+    assert_eq!(analyzed[0]["id"], 7);
+    s.run("share.removeItem", &json!({"item": analyzed[0]["id"]})).unwrap();
+    make_room(&mut s).unwrap();
+    assert_eq!(s.project.shared.len(), MAX_ITEMS - 1);
 }
 
 #[cfg(not(target_arch = "wasm32"))]

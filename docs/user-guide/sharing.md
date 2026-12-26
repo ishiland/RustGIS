@@ -383,11 +383,13 @@ layer now has its old name, rename that one first too. Publish refuses an item t
 layer, so moving an item to a layer is always that Analyze step.
 
 A project keeps up to 1,000 shared items. When it is full, the oldest file share goes off the list
-to make room (its file stays, and RustGIS says which went), but GeoLens items stay, so a project of
-only GeoLens items refuses new shares. `share.removeItem`
-(`{"item": 3}`) takes an item out of the project's list, and Undo brings it back. It doesn't delete
-the dataset on the server. With no other item for the layer on that server, the layer's next
-Analyze records a new item and key, and its publish makes a new dataset; with another (one
+to make room (its file stays, and RustGIS says which went), but GeoLens items stay, also those
+only analyzed, so a project of only GeoLens items refuses new shares. The Shared Items pane leaves
+out the items not published yet; `share.jobs` lists every item with its id, and says
+`"published": false` for those. `share.removeItem` (`{"item": 3}`) takes an item out of the
+project's list, and Undo brings it back. It doesn't delete the dataset on the server. With no other
+item for the layer on that server, the layer's next Analyze records a new item and key, and its
+publish makes a new dataset; with another (one
 published as new), publishes go to that item's dataset.
 
 When the server's answer to the final request is lost, unreadable or contradictory, or the
