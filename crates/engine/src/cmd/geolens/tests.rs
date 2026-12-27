@@ -1346,6 +1346,8 @@ fn a_gray_ramp_is_geolens_gray_and_one_running_the_other_way_is_said() {
     };
     // RustGIS's default raster ramp runs black to white, as GeoLens's gray does.
     assert_eq!(said(Ramp::gray(), false), (Some(json!("gray")), vec![]));
+    assert_eq!(said(Ramp::gray(), true), (None, vec!["its gray ramp is drawn the other way round".to_string()]));
     assert_eq!(said(Ramp::Greys, true), (Some(json!("gray")), vec![]));
     assert_eq!(said(Ramp::Greys, false), (None, vec!["its Greys ramp is drawn the other way round".to_string()]));
+    assert_eq!(said(Ramp::Viridis, true), (None, vec!["its inverted Viridis ramp isn't published, so it is drawn in grey".to_string()]));
 }

@@ -368,7 +368,12 @@ pub(super) fn raster(l: &Layer, loss: &mut Losses<'_>) -> Styled {
                 Some(n) if !invert => {
                     builder.insert("colormap".into(), json!(n));
                 }
-                Some(_) => loss.add("style", LossKind::RasterStyle, format!("its {} ramp is drawn the other way round", ramp.label())),
+                Some("gray") => loss.add("style", LossKind::RasterStyle, format!("its {} ramp is drawn the other way round", ramp.label())),
+                Some(_) => loss.add(
+                    "style",
+                    LossKind::RasterStyle,
+                    format!("its inverted {} ramp isn't published, so it is drawn in grey", ramp.label()),
+                ),
                 None => loss.add("style", LossKind::RasterStyle, format!("its {} ramp is drawn in grey", ramp.label())),
             }
         }
