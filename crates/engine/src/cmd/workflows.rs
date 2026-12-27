@@ -1100,6 +1100,9 @@ struct Remaps {
     past_f32: Vec<(String, usize, bool)>,
     /// Each distinct raster resampled onto a primary grid in `bandMath`, grouped by source identity.
     resampled: Vec<ResampledEntry>,
+    /// Each `bandMath` that left cells without a value outside another raster it reads: the
+    /// primary raster's name, the others' and how many.
+    outside: Vec<(String, String, usize)>,
 }
 
 impl Remaps {
@@ -1175,6 +1178,15 @@ impl Remaps {
                 self.resampled.iter().map(|e| e.format(&target_label)).collect::<Vec<_>>().join("; ")
             )),
         };
+        let outside = self
+            .outside
+            .iter()
+            .map(|(primary, others, n)| {
+                let cells = if *n == 1 { "1 cell".to_string() } else { format!("{n} cells") };
+                format!("{primary}: {cells} outside {others} left without a value")
+            })
+            .collect::<Vec<_>>()
+            .join("; ");
         Box::new(move |s, _| {
             for note in notes {
                 s.notify(note, false);
@@ -1188,6 +1200,9 @@ impl Remaps {
             }
             if let Some(note) = resampled {
                 s.notify_loss(rustgis_data::loss::LossCode::ApproximatedResampled, note.into());
+            }
+            if !outside.is_empty() {
+                s.notify_loss(rustgis_data::loss::LossCode::DroppedOutsideInput, outside.into());
             }
         })
     }
@@ -3029,7 +3044,32 @@ struct BandMathPlan {
 enum ExtraStorage {
     SameGrid { layer: String, read: Read, bands: Vec<usize> },
     SameGridStep { layer: String, raster: std::sync::Arc<Raster> },
-    Resampled { layer: String, bands: Vec<(usize, Vec<f32>)>, nodata: Option<f64> },
+    Resampled { layer: String, source: ExtraSource, bands: Vec<(usize, Vec<f32>)>, nodata: Option<f64> },
+}
+
+/// Records the cells `pixels`, a `bandMath` over `input`, leaves empty outside one of the rasters
+/// in `storage` that was resampled onto its grid (one on the same grid covers every cell).
+fn record_outside(
+    input: &Raster,
+    p: &Value,
+    pixels: &[f32],
+    plan: Option<&BandMathPlan>,
+    storage: &[ExtraStorage],
+    remaps: &mut Remaps,
+) -> Result<(), String> {
+    let (Some(plan), Some(expr)) = (plan, ps(p, "expression")) else { return Ok(()) };
+    let (mut names, mut others) = (Vec::<&str>::new(), Vec::<&Raster>::new());
+    for item in storage {
+        if let ExtraStorage::Resampled { layer, source, .. } = item {
+            names.push(layer);
+            others.push(source);
+        }
+    }
+    let n = rasterops::count_outside(input, expr, &collect_extra_bands(input, Some(plan), storage), pixels, &others)?;
+    if n > 0 {
+        remaps.outside.push((plan.primary_name.clone(), names.join(" or "), n));
+    }
+    Ok(())
 }
 
 /// Resolves a quoted `bandMath` raster name across raster layers only, refusing when two or more
@@ -3415,7 +3455,7 @@ fn load_band_math_extras(
         // source's no-data marker (one bilinear made) is a value.
         let nodata = None;
         remaps.record_resampled(source_id, layer_name.clone(), plan.primary_layer_id, &plan.primary_name, used.id());
-        storage.push(ExtraStorage::Resampled { layer: layer_name, bands: kept, nodata });
+        storage.push(ExtraStorage::Resampled { layer: layer_name, source, bands: kept, nodata });
     }
     Ok(storage)
 }
@@ -3443,7 +3483,7 @@ fn collect_extra_bands<'a>(src: &'a Raster, plan: Option<&'a BandMathPlan>, stor
                     out.push(rasterops::ExtraBand { layer, band: 0, data: &band.data, nodata: raster.nodata });
                 }
             }
-            ExtraStorage::Resampled { layer, bands, nodata } => {
+            ExtraStorage::Resampled { layer, bands, nodata, .. } => {
                 for (b, data) in bands {
                     out.push(rasterops::ExtraBand { layer, band: *b, data, nodata: *nodata });
                 }
@@ -3555,6 +3595,7 @@ fn function_work(s: &Session, p: &Value) -> Result<Work, String> {
         };
         let extras = collect_extra_bands(&src_read, bm_plan.as_ref(), &storage);
         let pixels = apply_function(&src_read, &p, target_read.as_deref(), &extras, &mut remaps, None, None)?;
+        record_outside(&src_read, &p, &pixels, bm_plan.as_ref(), &storage, &mut remaps)?;
         // Only a resample takes another raster's grid.
         let raster = derive_function(target_read.as_deref().unwrap_or(&src_read), &name, &p, pixels)?;
         let made = made_then(raster, None, Some(remaps.then()))?;
@@ -3720,6 +3761,7 @@ impl BlockRemaps {
             emptied: self.emptied.flatten(),
             past_f32: self.past_f32,
             resampled: Vec::new(),
+            outside: Vec::new(),
         }
     }
 }
@@ -4349,6 +4391,8 @@ pub(crate) fn function_chain_work(s: &Session, p: &Value) -> Result<Work, String
             let extras = collect_extra_bands(input, st.bm_plan.as_ref(), &storage);
             let pixels = apply_function(input, &st.step, target.as_deref(), &extras, &mut remaps, None, None)
                 .map_err(|e| ErrorCode::with_context(&e, format!("step {} ({})", i + 1, st.func)))?;
+            record_outside(input, &st.step, &pixels, st.bm_plan.as_ref(), &storage, &mut remaps)
+                .map_err(|e| ErrorCode::with_context(&e, format!("step {} ({})", i + 1, st.func)))?;
             // Only a resample takes another raster's grid; otherwise the grid is the current one.
             let next = derive_function(target.as_deref().unwrap_or(input), &input.name, &st.step, pixels)?;
             drop(extras);
@@ -4681,6 +4725,13 @@ fn interpolate(s: &mut Session, p: &Value) -> CmdResult {
     made_or_ran(s, p, "analysis.interpolate")
 }
 
+/// How [`super::select::streamed_checked`] words what a run read of `l`: its definition query
+/// filtering it or not.
+fn checked_rows(l: &rustgis_map::Layer) -> super::select::Checked {
+    let filtered = rustgis_data::rows::Query::compile(l.definition_query.as_deref(), &l.dataset).is_ok_and(|query| query.is_filtered());
+    if filtered { super::select::Checked::FilteredAnalysis } else { super::select::Checked::Analysis }
+}
+
 /// What an IDW surface reads of the session, and the work that makes it.
 fn interpolate_work(s: &Session, p: &Value) -> Result<Work, String> {
     let id = s.layer_id(p)?;
@@ -4771,6 +4822,9 @@ fn interpolate_work(s: &Session, p: &Value) -> Result<Work, String> {
     let retained = s.undo_memory.readers().retain(dataset.features.pieces().collect());
     let selection = layer.selection.clone();
     let definition_query = layer.definition_query.clone();
+    // The surface is made from the part of a layer read in place that was read for the view; a
+    // selection is of rows the layer holds, and says nothing.
+    let streamed = selection.is_empty().then(|| super::select::streamed_checked(layer, checked_rows(layer))).flatten();
     Ok(Box::new(move || {
         // Off the window's thread: filter rows, collect points, and make the grid in the system.
         rustgis_data::progress::check().map_err(|e| e.to_string())?;
@@ -4886,12 +4940,16 @@ fn interpolate_work(s: &Session, p: &Value) -> Result<Work, String> {
             && cell_note.is_none()
             && clamped_power.is_none()
             && clamped_neighbors.is_none()
+            && streamed.is_none()
         {
             return Ok(m);
         }
         let then: Then = Box::new(move |s: &mut Session, v: &mut Value| {
             if let Some(notice) = query_notice {
                 s.notify_loss(rustgis_data::loss::LossCode::AssumedNoQuery, notice);
+            }
+            if let Some(notice) = streamed {
+                s.notify_loss(rustgis_data::loss::LossCode::DroppedUnreadFeature, notice);
             }
             let mut why = Vec::new();
             if no_point > 0 {
@@ -5249,6 +5307,11 @@ fn route(s: &mut Session, p: &Value) -> CmdResult {
     for note in outcome.join_notes {
         s.notify(format!("Network Analysis: {note}"), false);
     }
+    // The network of a layer read in place is the part read for the view, whatever is selected.
+    if let Some(l) = s.map().layer(input.layer_id) {
+        let what = checked_rows(l);
+        super::select::say_streamed_checked(s, input.layer_id, what);
+    }
     Ok(json!({"layer": nid, "lengthKm": outcome.length_m / 1000.0, "cost": outcome.cost, "segments": outcome.segments}))
 }
 
@@ -5272,9 +5335,18 @@ fn neighborhood(s: &mut Session, p: &Value) -> CmdResult {
     let mut invalid = Vec::new();
     let mut query_errors = Vec::new();
     let mut query_error_count = 0;
+    let mut partly = Vec::new();
+    // The last partly-read layer a definition query filters.
+    let mut filtered = None;
     for l in s.map().layers.iter().filter(|l| s.map().shows(l) && !l.is_raster() && !l.graphics) {
         if only.as_ref().is_some_and(|o| !o.contains(&l.name.to_ascii_lowercase())) {
             continue;
+        }
+        if let Some(read) = super::select::partly_read(l) {
+            partly.push(read);
+            if matches!(checked_rows(l), super::select::Checked::FilteredAnalysis) {
+                filtered = Some(l.id);
+            }
         }
         let resolved = l.resolve_rows(&l.dataset, rustgis_map::rows::Policy::Query, None)?;
         if let Some(error) = resolved.query_error {
@@ -5324,6 +5396,11 @@ fn neighborhood(s: &mut Session, p: &Value) -> CmdResult {
     }
     if let Some(notice) = crate::notice_text::NoticeText::unreadable_queries(query_error_count, query_errors) {
         s.notify_loss(rustgis_data::loss::LossCode::AssumedNoQuery, notice);
+    }
+    // One notice for them all. A filtered layer on its own isn't said as searched in every row read.
+    match filtered {
+        Some(id) if partly.len() == 1 => super::select::say_streamed_checked(s, id, super::select::Checked::FilteredAnalysis),
+        _ => super::select::say_searched(s, partly),
     }
     Ok(json!({"radiusKm": radius / 1000.0, "layers": out}))
 }
@@ -5502,14 +5579,20 @@ fn simulate_here(input: &SimulateInput) -> Result<Simulated, String> {
         if i & 1023 == 0 {
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
         }
-        match polygons.features.geometry(r) {
-            Some(g) => unusable += usize::from(matches!(g, Geometry::Polygon(_)) && !network::usable_polygon_extent(g.extent())),
-            None => unplaced += usize::from(l.dataset.features.geometry(r).is_some()),
+        match polygons.features.row(r).filter(|f| f.has_geometry()) {
+            Some(f) => {
+                unusable +=
+                    usize::from(f.kind() == Some(rustgis_data::GeometryType::Polygon) && !network::usable_polygon_extent(f.extent()))
+            }
+            None => unplaced += usize::from(l.dataset.features.has_geometry(r)),
         }
     }
     // Whether `random_points` makes points in row `r`: only in a polygon with an extent it can use.
     let takes_points = |r: usize| {
-        polygons.features.geometry(r).is_some_and(|g| matches!(g, Geometry::Polygon(_)) && network::usable_polygon_extent(g.extent()))
+        polygons
+            .features
+            .row(r)
+            .is_some_and(|f| f.kind() == Some(rustgis_data::GeometryType::Polygon) && network::usable_polygon_extent(f.extent()))
     };
     // Rows that points were asked for in and that hold no polygon, and polygons whose random tries
     // ran out, with the points made and tried for in them.
@@ -5527,7 +5610,7 @@ fn simulate_here(input: &SimulateInput) -> Result<Simulated, String> {
             // A point or line, which a layer of polygons can hold.
             Some(_) => no_polygon += 1,
             // No geometry of its own: a polygon left out for its place is counted above.
-            None => no_polygon += usize::from(l.dataset.features.geometry(r).is_none()),
+            None => no_polygon += usize::from(!l.dataset.features.has_geometry(r)),
         }
     };
     let pts: Vec<(usize, Coord)> = match input.field {
@@ -5694,10 +5777,7 @@ fn simulate(s: &mut Session, p: &Value) -> CmdResult {
     // The polygons looked at are the part of a layer read in place that was read for the view, worded
     // as Exploratory Analysis words it; nothing for a selection.
     if input.layer.selection.is_empty() {
-        let has_query = rustgis_data::rows::Query::compile(input.layer.definition_query.as_deref(), &input.layer.dataset)
-            .is_ok_and(|query| query.is_filtered());
-        let what = if has_query { super::select::Checked::FilteredAnalysis } else { super::select::Checked::Analysis };
-        super::select::say_streamed_checked(s, id, what);
+        super::select::say_streamed_checked(s, id, checked_rows(&input.layer));
     }
     // A capped `count` is a parameter held to its range, not a loss (#4849).
     let asked = input.count;
