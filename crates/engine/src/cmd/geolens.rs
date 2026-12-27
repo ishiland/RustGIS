@@ -877,8 +877,13 @@ mod desktop {
             if caps.ext == Some("fgb") {
                 notes.extend(dates_note(&layer, date_fields(&plan.layer)));
             }
-            let fields: Vec<Value> =
-                plan.layer.dataset.fields.iter().map(|f| json!({"name": f.name, "type": f.ty.label(), "alias": f.alias})).collect();
+            let fields: Vec<Value> = plan
+                .layer
+                .dataset
+                .fields
+                .iter()
+                .map(|f| json!({"name": f.name, "type": f.ty.label(), "alias": f.alias, "timeZone": f.zone}))
+                .collect();
             notes.push(format!("{layer}: fields hidden in the attribute table are published too"));
             notes.extend(cut_note(&plan.layer, catalog_title(&plan.catalog).1));
             if exported.features == 0 {
