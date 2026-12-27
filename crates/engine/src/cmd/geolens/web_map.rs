@@ -1129,6 +1129,10 @@ struct Taken {
     created: bool,
 }
 
+/// Monotonic sequence assigned when a whole-map publish starts, so an earlier overlapping publish
+/// landing out of order cannot overwrite `shown` or map metadata written by a newer publish.
+static NEXT_PUBLISH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
 /// What a publish leaves on the map's item, and on the items of its layers whose datasets it
 /// sends, once the server may have taken it.
 struct Record {
@@ -1140,6 +1144,8 @@ struct Record {
     map: String,
     /// The session's project when the publish began.
     opened: u64,
+    /// Monotonic sequence assigned when this publish began.
+    seq: u64,
     /// The map's dataset records when this publish began.
     listed: Vec<MapDataset>,
     datasets: Vec<Taken>,
@@ -1170,41 +1176,50 @@ impl Taken {
 
 impl Record {
     /// Marks the items as sent, whichever project they are in: their keys say they are the ones.
-    /// None when the map's item is gone.
-    fn mark<'a>(&self, s: &'a mut Session) -> Option<&'a mut SharedItem> {
+    /// None when the map's item is gone. When a newer map publish has already landed (`stale`),
+    /// sent dataset keys are still preserved without overwriting newer map metadata or `shown`.
+    fn mark<'a>(&self, s: &'a mut Session, stale: bool) -> Option<&'a mut SharedItem> {
         for d in &self.datasets {
             mark_dataset_sent(s, &self.server, &d.key, &self.project, &self.connection, |i| d.mark_layer(i));
         }
         let item = sent_item(s, self.id, MAP_KIND, &self.server, &self.key)?;
         let r = item.remote.as_mut()?;
-        // A partial publish from a copy can leave some datasets with their previous publisher.
-        if r.project != self.project {
-            for d in r.datasets.iter_mut().filter(|d| d.sent && !d.key.is_empty() && d.project.is_empty()) {
-                d.project.clone_from(&r.project);
+        if !stale {
+            // A partial publish from a copy can leave some datasets with their previous publisher.
+            if r.project != self.project {
+                for d in r.datasets.iter_mut().filter(|d| d.sent && !d.key.is_empty() && d.project.is_empty()) {
+                    d.project.clone_from(&r.project);
+                }
             }
+            r.project.clone_from(&self.project);
+            r.connection.clone_from(&self.connection);
         }
-        r.project.clone_from(&self.project);
-        r.connection.clone_from(&self.connection);
         for taken in &self.datasets {
             // A script can analyze the map again and drop a key before its first upload lands.
             let at = r.datasets.iter().position(|d| d.key == taken.key).unwrap_or(r.datasets.len());
             if at == r.datasets.len()
                 && let Some(original) = self.listed.iter().find(|d| d.key == taken.key)
             {
-                r.datasets.push(original.clone());
+                r.datasets.push(MapDataset { shown: false, ..original.clone() });
             }
             if let Some(d) = r.datasets.get_mut(at) {
                 d.sent = true;
-                d.project.clear();
-                d.id = taken.id_after(d.id.take());
-                d.layer.clone_from(&taken.layer);
+                if stale {
+                    if d.id.is_none() {
+                        d.id.clone_from(&taken.dataset);
+                    }
+                } else {
+                    d.project.clear();
+                    d.id = taken.id_after(d.id.take());
+                    d.layer.clone_from(&taken.layer);
+                }
             }
         }
         for original in &self.refs {
             if let Some(d) = r.datasets.iter_mut().find(|d| same_dataset(d, original)) {
                 d.sent = true;
-            } else {
-                r.datasets.push(MapDataset { sent: true, ..original.clone() });
+            } else if !stale {
+                r.datasets.push(MapDataset { sent: true, shown: false, ..original.clone() });
             }
         }
         Some(item)
@@ -1236,7 +1251,8 @@ impl Record {
             for said in std::mem::take(&mut self.exported) {
                 said(s, &mut Value::Null)?;
             }
-            if self.mark(s).is_none() {
+            let stale = s.geolens_map_published.get(&self.key).is_some_and(|&n| n > self.seq);
+            if self.mark(s, stale).is_none() {
                 self.say_missing(s);
             }
             Err(why)
@@ -1441,6 +1457,7 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
         if sends_features(&m, &shows) {
             caps.vector_ext()?;
         }
+        let seq = NEXT_PUBLISH.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut record = Record {
             id: item.id,
             key: key.clone(),
@@ -1449,6 +1466,7 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
             connection,
             map: m.name.clone(),
             opened,
+            seq,
             listed: remote.datasets,
             datasets: Vec::new(),
             refs: Vec::new(),
@@ -1922,8 +1940,14 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
             for said in std::mem::take(&mut record.exported) {
                 said(s, &mut Value::Null)?;
             }
-            match record.mark(s) {
-                Some(i) => {
+            let stale = s.geolens_map_published.get(&record.key).is_some_and(|&n| n > record.seq);
+            if !stale {
+                s.geolens_map_published.insert(record.key.clone(), record.seq);
+                s.geolens_map_published
+                    .retain(|k, _| s.project.shared.iter().any(|i| i.remote.as_ref().is_some_and(|r| r.dataset_key == *k)));
+            }
+            match record.mark(s, stale) {
+                Some(i) if !stale => {
                     if let Some(r) = i.remote.as_mut() {
                         r.dataset_id = if created { map_id.clone() } else { map_id.clone().or(r.dataset_id.take()) };
                         // Keep references a newer Analyze listed for the next publish.
@@ -1937,6 +1961,7 @@ pub(super) fn publish_work(s: &Session, p: &Value) -> Result<Work, String> {
                     i.path = link.clone().unwrap_or_else(|| if created { String::new() } else { i.path.clone() });
                     (i.updated, i.bytes, i.this_session) = (crate::cmd::sharing::now(), usize::try_from(bytes).unwrap_or(usize::MAX), true);
                 }
+                Some(_) => {}
                 None => record.say_missing(s),
             }
             if let Some(why) = stop {

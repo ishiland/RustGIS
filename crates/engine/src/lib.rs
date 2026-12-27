@@ -1302,6 +1302,10 @@ pub struct Session {
     /// A prepared script/model's admission and its inner Similar request sequence.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) selection_admission: Option<(u64, std::sync::Arc<std::sync::atomic::AtomicU64>)>,
+    /// Highest map-publish sequence that has landed for each GeoLens map `dataset_key`, so an
+    /// older overlapping publish's completion can't overwrite newer `shown` state.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) geolens_map_published: std::collections::HashMap<String, u64>,
     /// The last Similar request that applied selection here, independently of external intent.
     pub(crate) similar_selected: (u64, u64),
     /// Bumped each time another project replaces this one (new, open, sample, template), however
@@ -2168,6 +2172,8 @@ impl Session {
             selection_sequence: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             selection_admission: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            geolens_map_published: std::collections::HashMap::new(),
             similar_selected: (0, 0),
             opened: 0,
             exchange: None,

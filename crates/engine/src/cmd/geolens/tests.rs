@@ -422,6 +422,44 @@ fn a_view_and_its_bookmarks_keep_the_way_they_face_and_their_tilt() {
 }
 
 #[test]
+fn a_bookmark_across_the_antimeridian_reports_a_clamped_extent_loss() {
+    let (mut m, _) = map_with(POLYGONS, "parcels");
+    let planned = |m: &Map| map::plan(m, "k", &|l: &Layer| Shows::Upload(format!("k-l{}", l.id)), &[]).unwrap();
+    let clamped = |p: &map::MapPlan| {
+        p.loss
+            .iter()
+            .filter(|l| l.path == "bookmarks" && l.kind == LossKind::SymbolStyle && l.detail.contains("clamped extent"))
+            .map(|l| l.detail.clone())
+            .collect::<Vec<_>>()
+    };
+
+    // A normal bookmark well inside ±180° / ±90° reports no extent clamp loss.
+    m.bookmarks = vec![rustgis_map::Bookmark::new("Inside", rustgis_map::Camera::new(rustgis_geom::Coord::new(0.0, 0.0), 10.0))];
+    assert!(clamped(&planned(&m)).is_empty());
+
+    // A bookmark centred near 179°E reaches past +180° in Web Mercator and is clamped to 180°.
+    let near_180 = rustgis_geom::lonlat_to_merc(rustgis_geom::Coord::new(179.0, 0.0));
+    m.bookmarks.push(rustgis_map::Bookmark::new("Antimeridian", rustgis_map::Camera::new(near_180, 1_000.0)));
+    let p = planned(&m);
+    assert_eq!(p.entry["bookmarks"][1]["extent"][2], json!(180.0));
+    assert_eq!(
+        clamped(&p),
+        ["the extent of 1 bookmark(s) reaches past longitude ±180° or latitude ±90°, so GeoLens opens a clamped extent"]
+    );
+
+    // A bookmark in a projection that wraps longitudes into [-180, 180] across the antimeridian
+    // also reports the clamp loss rather than silently spanning most of the world.
+    m.projection = rustgis_map::Projection::Custom("EPSG:32760".into());
+    let utm_180 = m.to_map(rustgis_geom::Coord::new(180.0, -18.0)).unwrap();
+    m.bookmarks = vec![rustgis_map::Bookmark::new("Fiji", rustgis_map::Camera::new(utm_180, 500.0))];
+    let p = planned(&m);
+    assert_eq!(
+        clamped(&p),
+        ["the extent of 1 bookmark(s) reaches past longitude ±180° or latitude ±90°, so GeoLens opens a clamped extent"]
+    );
+}
+
+#[test]
 fn a_view_past_the_zooms_geolens_shows_is_sent_at_the_nearest_and_listed() {
     let (mut m, _) = map_with(POLYGONS, "parcels");
     let center = rustgis_geom::lonlat_to_merc(rustgis_geom::Coord::new(-71.09, 42.36));

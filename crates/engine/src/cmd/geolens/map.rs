@@ -144,8 +144,9 @@ fn bookmark_extent(c: &rustgis_map::Camera) -> rustgis_geom::Extent {
 
 /// The map's bookmarks as extents in longitude and latitude, each what a 1280 × 800 view of its
 /// camera shows, with the way it faces and tilts. One whose corners have no longitude and latitude
-/// is left out. Each comes with whether its name is cut.
-fn bookmarks_of(m: &Map) -> Vec<(Value, bool)> {
+/// is left out. Each comes with whether its name is cut and whether its extent reached past
+/// longitude ±180° or latitude ±90° (or wrapped across 180°) and was clamped.
+fn bookmarks_of(m: &Map) -> Vec<(Value, bool, bool)> {
     m.bookmarks
         .iter()
         .filter_map(|b| {
@@ -156,8 +157,14 @@ fn bookmarks_of(m: &Map) -> Vec<(Value, bool)> {
                 return None;
             }
             let fold = |f: fn(f64, f64) -> f64, pick: fn(&rustgis_geom::Coord) -> f64, start: f64| ll.iter().map(pick).fold(start, f);
-            let (w, s) = (fold(f64::min, |c| c.x, f64::MAX).clamp(-180.0, 180.0), fold(f64::min, |c| c.y, f64::MAX).clamp(-90.0, 90.0));
-            let (east, n) = (fold(f64::max, |c| c.x, f64::MIN).clamp(-180.0, 180.0), fold(f64::max, |c| c.y, f64::MIN).clamp(-90.0, 90.0));
+            let (raw_w, raw_s) = (fold(f64::min, |c| c.x, f64::MAX), fold(f64::min, |c| c.y, f64::MAX));
+            let (raw_east, raw_n) = (fold(f64::max, |c| c.x, f64::MIN), fold(f64::max, |c| c.y, f64::MIN));
+            let (w, s) = (raw_w.clamp(-180.0, 180.0), raw_s.clamp(-90.0, 90.0));
+            let (east, n) = (raw_east.clamp(-180.0, 180.0), raw_n.clamp(-90.0, 90.0));
+            let wrapped = m
+                .to_lonlat(b.camera.center)
+                .is_some_and(|c| c.x.is_finite() && (c.x < raw_w || c.x > raw_east || ll.iter().any(|p| (p.x - c.x).abs() > 180.0)));
+            let clamped = raw_w < -180.0 || raw_east > 180.0 || raw_s < -90.0 || raw_n > 90.0 || wrapped;
             let (bearing, pitch) = facing(&b.camera);
             (w < east && s < n).then(|| {
                 let mut mark =
@@ -167,7 +174,7 @@ fn bookmarks_of(m: &Map) -> Vec<(Value, bool)> {
                         mark[what] = style::num(degrees);
                     }
                 }
-                (mark, is_cut(&b.name, MAX_BOOKMARK_NAME))
+                (mark, is_cut(&b.name, MAX_BOOKMARK_NAME), clamped)
             })
         })
         .collect()
@@ -278,16 +285,22 @@ pub(super) fn plan(m: &Map, map_key: &str, shows: &dyn Fn(&Layer) -> Shows, base
             loss.push(map_loss("bookmarks", kind, format!("{left} bookmark(s) aren't published: {why}")));
         }
     }
-    let cut = marks.iter().filter(|(_, cut)| *cut).count();
+    let cut = marks.iter().filter(|(_, cut, _)| *cut).count();
     if cut > 0 {
         let what = format!("the names of {cut} bookmark(s) are cut to {MAX_BOOKMARK_NAME} characters, the most GeoLens takes");
         loss.push(map_loss("bookmarks", LossKind::OverLimit, what));
+    }
+    let clamped = marks.iter().filter(|(_, _, clamped)| *clamped).count();
+    if clamped > 0 {
+        let what =
+            format!("the extent of {clamped} bookmark(s) reaches past longitude ±180° or latitude ±90°, so GeoLens opens a clamped extent");
+        loss.push(map_loss("bookmarks", LossKind::SymbolStyle, what));
     }
     if is_cut(&m.name, MAX_NAME) {
         loss.push(map_loss("name", LossKind::OverLimit, format!("its name is {CUT_NAME}")));
     }
     if !marks.is_empty() {
-        entry["bookmarks"] = marks.into_iter().map(|(mark, _)| mark).collect();
+        entry["bookmarks"] = marks.into_iter().map(|(mark, _, _)| mark).collect();
     }
     if !loss.is_empty() {
         let mut summary: BTreeMap<&str, u64> = BTreeMap::new();

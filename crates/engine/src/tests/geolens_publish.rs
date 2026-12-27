@@ -4090,6 +4090,39 @@ fn a_map_publish_keeps_a_server_layer_named_by_another_analyze() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn an_older_map_publish_landing_after_a_layer_removal_keeps_the_layer_removed() {
+    use crate::analysis::control::Control;
+    use crate::cmd::exports::{export_land, export_start};
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let server = GeoLens::new();
+    let d = dir("map-overlap-remove");
+    let (mut s, c) = map_session(&server, &d);
+    let params = json!({"connection": c, "target": "webMap"});
+    // Publish once with both layers so both are shown on the map.
+    publish_map(&mut s, &c, json!({})).unwrap();
+    s.run("project.save", &json!({})).unwrap();
+
+    // Start an earlier publish carrying both layers, but hold off landing its result.
+    let earlier = export_start(&mut s, "share.publishGeoLens", &params).unwrap();
+    let started = earlier.started();
+    let done = earlier.run(&Control::new());
+
+    // Meanwhile remove `outros`, analyze, and land the newer removal publish first.
+    s.run("layer.remove", &json!({"layer": "outros"})).unwrap();
+    assert_eq!(analyze_map(&mut s, &c)["removedLayers"][0]["name"], "outros");
+    s.run("project.save", &json!({})).unwrap();
+    publish_map(&mut s, &c, json!({"accept": ["A059"]})).unwrap();
+    assert!(map_remote(&s).datasets.iter().any(|d| d.layer == "outros" && !d.shown));
+
+    // Landing the earlier publish afterwards must not flip `outros` back to `shown = true`.
+    export_land(&mut s, started, done).unwrap();
+    assert!(map_remote(&s).datasets.iter().any(|d| d.layer == "outros" && !d.shown));
+    let next = analyze_map(&mut s, &c);
+    assert_eq!(next["removedLayers"].as_array().map_or(0, Vec::len), 0, "{next}");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn a_lost_map_reply_keeps_the_original_server_layer_after_another_analyze() {
     use crate::analysis::control::Control;
     use crate::cmd::exports::{export_land, export_start};
