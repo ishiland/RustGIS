@@ -118,6 +118,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layout-element-wrap",
     "layout-text-block",
     "layout-text-justify",
+    "layout-text-markup",
     "layout-chart-data",
     "layout-chart-look",
     "layout-chart-classes",
@@ -704,7 +705,7 @@ pub struct Project {
     /// `read_notices` and never saved.
     #[serde(skip)]
     pub(crate) styles_unread: usize,
-    /// Legends a read found with a class's code or text ([`CLASS_TEXTS_UNDRAWN`]), consumed by
+    /// Legends a read found with a class's text ([`CLASS_TEXTS_UNDRAWN`]), consumed by
     /// the session with `read_notices` and never saved.
     #[serde(skip)]
     pub(crate) class_texts_undrawn: usize,
@@ -1739,6 +1740,19 @@ pub(crate) fn kept_as_written(text: &str, reads_format_2: bool) -> bool {
 /// A change an older reader would lose names a capability in `requires` (see [`CAPABILITIES`]).
 pub(crate) fn check_format(text: &str, kind: &str) -> Result<(), String> {
     text_requires(text, kind).map(|_| ())
+}
+
+/// Clears `source.table` on GeoParquet layers. A caller does this only for a file whose `requires`
+/// lacks [`PARQUET_GEOMETRY_COLUMN`]: saved before it, a file could hold an unused value there
+/// while the main column was read.
+pub(crate) fn clear_legacy_parquet_tables<'a>(layers: impl IntoIterator<Item = &'a mut rustgis_map::Layer>) {
+    for layer in layers {
+        if let Some(source) = &mut layer.source
+            && source.path.as_deref().or(source.file_name.as_deref()).is_some_and(crate::cmd::layer::is_parquet_name)
+        {
+            source.table = None;
+        }
+    }
 }
 
 /// Whether a document this version reads lists `capability` in its `requires`.
@@ -2777,15 +2791,8 @@ impl Project {
         // instead of switching geometry or failing to open, while leaving raw capability inspection
         // (`normalize = false`) intact.
         if normalize && !has_parquet_geometry_column {
-            for map in &mut p.maps {
-                for layer in &mut map.layers {
-                    if let Some(source) = &mut layer.source
-                        && source.path.as_deref().or(source.file_name.as_deref()).is_some_and(crate::cmd::layer::is_parquet_name)
-                    {
-                        source.table = None;
-                    }
-                }
-            }
+            let areas = p.offline_areas.iter_mut().flat_map(|area| &mut area.data.layers);
+            clear_legacy_parquet_tables(p.maps.iter_mut().flat_map(|map| &mut map.layers).chain(areas));
         }
         let mut area_ids = std::collections::HashSet::new();
         let mut offline_map_ids = std::collections::HashSet::new();
@@ -4311,9 +4318,9 @@ pub(crate) fn shared_files_lost<'a>(maps: impl Iterator<Item = &'a mut Map>) -> 
 pub(crate) const STYLES_UNREAD: &str =
     "{n} legend(s) whose title, layer-name or label weight, colour or size couldn't be read were left unset";
 
-/// The loss said for legends a read found with a class's code or text (#5196), counted.
+/// The loss said for legends a read found with a class's text (#5196), counted.
 pub(crate) const CLASS_TEXTS_UNDRAWN: &str =
-    "{n} legend(s) give classes a code or a text (classDetails), which are kept but not drawn: a legend draws their titles alone";
+    "{n} legend(s) give classes a text (classDetails), which is kept but not drawn: a legend draws their codes and titles alone";
 
 /// The loss said for layout elements whose halo a read couldn't take in full (#3722): how many,
 /// and in which of `layouts`, each given with its count. `None` when there are none.
